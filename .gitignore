@@ -1,0 +1,6 @@
+node_modules
+dist
+.env
+*.log
+.llm-config.local.json
+server/.llm-config.local.json

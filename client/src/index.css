@@ -1,0 +1,138 @@
+@import "tailwindcss";
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: #07070a;
+}
+
+.stage-wrapper {
+  container-type: size;
+}
+
+.stage-9-16 {
+  width: min(100cqw, calc(100cqh * 9 / 16));
+  height: min(100cqh, calc(100cqw * 16 / 9));
+}
+
+.text-outline-tiktok {
+  text-shadow:
+    -2px -2px 0 #000000,
+     0px -2px 0 #000000,
+     2px -2px 0 #000000,
+    -2px  0px 0 #000000,
+     2px  0px 0 #000000,
+    -2px  2px 0 #000000,
+     0px  2px 0 #000000,
+     2px  2px 0 #000000,
+     0px  4px 8px rgba(0, 0, 0, 0.9);
+}
+
+@keyframes stamp-slam {
+  0% {
+    opacity: 0;
+    transform: scale(2.75) rotate(-18deg);
+  }
+  42% {
+    opacity: 1;
+    transform: scale(0.88) rotate(-5deg);
+  }
+  64% {
+    transform: scale(1.08) rotate(-8.5deg);
+  }
+  82% {
+    transform: scale(0.98) rotate(-6.5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(-7deg);
+  }
+}
+
+.animate-stamp-slam {
+  animation: stamp-slam 0.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes patience-danger-blink {
+  0%,
+  100% {
+    opacity: 1;
+    filter: brightness(1.1);
+  }
+  50% {
+    opacity: 0.45;
+    filter: brightness(1.45);
+  }
+}
+
+.animate-patience-danger {
+  animation: patience-danger-blink 0.55s ease-in-out infinite;
+}
+
+@keyframes like-bar-pulse {
+  0%,
+  100% {
+    transform: scaleY(1);
+    filter: brightness(1.05);
+  }
+  50% {
+    transform: scaleY(1.08);
+    filter: brightness(1.38) drop-shadow(0 0 8px rgba(244, 114, 182, 0.85));
+  }
+}
+
+.animate-like-pulse {
+  animation: like-bar-pulse 0.65s ease-in-out infinite;
+}
+
+@keyframes lanyard-swing-drop {
+  0% {
+    opacity: 0;
+    transform: translateY(-34px) rotate(-4deg) scale(0.94);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(4px) rotate(2.2deg) scale(1.01);
+  }
+  34% {
+    transform: translateY(-1px) rotate(-1.1deg) scale(1);
+  }
+  48%,
+  84% {
+    opacity: 1;
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-14px) scale(0.96);
+  }
+}
+
+.animate-lanyard-drop {
+  transform-origin: top center;
+  animation: lanyard-swing-drop 2.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes chaos-banner-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.88);
+  }
+  60% {
+    opacity: 1;
+    transform: translateY(2px) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-chaos-banner {
+  animation: chaos-banner-pop 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
