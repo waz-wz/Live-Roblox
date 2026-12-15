@@ -64,6 +64,8 @@ function resolveActionFocusFromFx(
     case 'rejected_cv_crush':
     case 'rejected_crane_hook':
     case 'rejected_tornado_spin':
+    case 'rejected_ufo_abduct':
+    case 'rejected_bowling_strike':
       return { kind: 'REJECT', holdSec: ACTION_HOLD_REJECT };
     case 'hired':
     case 'ordal':
@@ -85,6 +87,8 @@ function resolveActionFocusFromOutcome(outcome?: TurnOutcomeType | null): Action
     case 'REJECTED_CV_CRUSH':
     case 'REJECTED_CRANE_HOOK':
     case 'REJECTED_TORNADO_SPIN':
+    case 'REJECTED_UFO_ABDUCT':
+    case 'REJECTED_BOWLING_STRIKE':
       return 'REJECT';
     case 'SPILL_AIB':
     case 'PHK_MASSAL':

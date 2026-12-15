@@ -863,6 +863,102 @@ async function runSequentialTurn(payload: TurnPlayPayload): Promise<void> {
   }
 }
 
+let activeSpillId: string | null = null;
+
+async function runSequentialSpill(payload: SpillPlayPayload): Promise<void> {
+  if (activeSpillId === payload.spillId) return;
+  const { runId: myRunId, signal } = startExclusiveSequencerRun();
+  activeSpillId = payload.spillId;
+  activePlayingTurnId = null;
+  activeBreakId = null;
+  activeChaosId = null;
+  const gen = getCurrentTtsGeneration();
+  const store = useGameStore.getState();
+  const audioOn = store.audioUnlocked;
+  store.setSequencerBusy(true);
+
+  const activeSpill: ActiveSpillPublicState = {
+    spillId: payload.spillId,
+    senderUsername: payload.senderUsername,
+    victimUsername: payload.victimUsername,
+    isKarmaSelfEject: payload.isKarmaSelfEject,
+    aibHeadline: payload.aibHeadline,
+    hrdText: payload.hrdText,
+    victimActor: payload.victimActor,
+    startedAt: Date.now(),
+  };
+  store.setSpillQueued({
+    spillQueued: false,
+    pendingSpillCount: Math.max(0, store.pendingSpillCount - 1),
+    pendingSpillSender: null,
+    activeSpill,
+  });
+
+  try {
+    // 1. Intercom ding-dong (ting-nong) -> camera to INTERVIEW_STAGE (default via sequencerBusy + cleanup)
+    void playSfx('spill_dingdong', audioOn);
+    await waitMs(650, gen, signal);
+    if (!isRunActive(myRunId, signal)) return;
+
+    // 2. Flashing office lights + drama sting (visual pulse via stage cleanup bump handled by LiveStage)
+    void playSfx('spill_drama', audioOn);
+    void playSfx('spill_powerdown', audioOn);
+    await waitMs(700, gen, signal);
+    if (!isRunActive(myRunId, signal)) return;
+
+    // 3. HRD TTS await (EQ/Compressor path preserved via speakClipSequentially)
+    store.setDialogueBanner({
+      speaker: 'HRD',
+      username: 'HRD GALAK',
+      text: payload.hrdText,
+      jobTitle: '🚨 SPILL AIB',
+    });
+    await speakClipSequentially({
+      text: payload.hrdText,
+      audioBase64: payload.hrdAudioBase64,
+      role: 'HRD',
+      audioUnlocked: audioOn,
+      generation: gen,
+      signal,
+    });
+    if (!isRunActive(myRunId, signal)) return;
+    store.setDialogueBanner(null);
+
+    // 4. Button press tick + buzzer/boing/shake sequence
+    void playSfx('button_press', audioOn);
+    void playSfx('spill_boom', audioOn);
+    await waitMs(180, gen, signal);
+    if (!isRunActive(myRunId, signal)) return;
+    void playSfx('spill_buzzer', audioOn);
+    void playSfx('spill_gasp', audioOn);
+    await waitMs(350, gen, signal);
+    if (!isRunActive(myRunId, signal)) return;
+    void playSfx('spill_boing', audioOn);
+    void playSfx('desk_slam', audioOn);
+
+    // 5. Victim launch handled by LiveStage via lastFxEvent spill_aib (server already emits FX)
+    // Wait for victim flight to complete
+    await waitMs(1400, gen, signal);
+    if (!isRunActive(myRunId, signal)) return;
+
+    // 6. Cleanup + ACK
+    store.setSpillQueued({
+      spillQueued: store.spillQueued,
+      pendingSpillCount: store.pendingSpillCount,
+      pendingSpillSender: store.pendingSpillSender,
+      activeSpill: null,
+    });
+    store.bumpStageCleanup();
+    activeSpillId = null;
+    store.setSequencerBusy(false);
+    socket.emit('spill:completed', { spillId: payload.spillId });
+  } finally {
+    if (myRunId === currentRunId) {
+      useGameStore.getState().setSequencerBusy(false);
+    }
+  }
+}
+
 export function useGameSocket(): void {
   const syncFromServer = useGameStore((s) => s.syncFromServer);
   const setSocketConnected = useGameStore((s) => s.setSocketConnected);
@@ -965,22 +1061,7 @@ export function useGameSocket(): void {
       });
     };
     const onSpillPlay = (payload: SpillPlayPayload) => {
-      const activeSpill: ActiveSpillPublicState = {
-        spillId: payload.spillId,
-        senderUsername: payload.senderUsername,
-        victimUsername: payload.victimUsername,
-        isKarmaSelfEject: payload.isKarmaSelfEject,
-        aibHeadline: payload.aibHeadline,
-        hrdText: payload.hrdText,
-        victimActor: payload.victimActor,
-        startedAt: Date.now(),
-      };
-      useGameStore.getState().setSpillQueued({
-        spillQueued: false,
-        pendingSpillCount: Math.max(0, useGameStore.getState().pendingSpillCount - 1),
-        pendingSpillSender: null,
-        activeSpill,
-      });
+      void runSequentialSpill(payload);
     };
     const onFollowNew = (payload: FollowNotificationPayload) => {
       useGameStore.getState().enqueueFollowEvent(payload);

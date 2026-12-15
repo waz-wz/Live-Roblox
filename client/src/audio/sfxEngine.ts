@@ -13,10 +13,30 @@ export type SfxName =
   | 'chaos_bonus'
   | 'chaos_blackout_slam'
   | 'chaos_switch_on'
-  | 'follow_lanyard';
+  | 'follow_lanyard'
+  | 'ufo_warble'
+  | 'bowling_roll'
+  | 'bowling_crash'
+  | 'hired_fanfare'
+  | 'ordal_fanfare_big'
+  | 'spill_dingdong'
+  | 'spill_drama'
+  | 'spill_boom'
+  | 'spill_gasp'
+  | 'spill_buzzer'
+  | 'spill_boing'
+  | 'spill_powerdown'
+  | 'button_press'
+  | 'desk_slam'
+  | 'bass_drop'
+  | 'vine_boom'
+  | 'slide_whistle'
+  | 'whoosh';
 
 let sharedAudioCtx: AudioContext | null = null;
 let activeChaosBusGain: GainNode | null = null;
+let masterBusGain: GainNode | null = null;
+let masterLimiter: DynamicsCompressorNode | null = null;
 const customBufferCache = new Map<SfxName, AudioBuffer | 'procedural'>([
   ['fist_punch', 'procedural'],
   ['anvil_crush', 'procedural'],
@@ -27,7 +47,41 @@ const customBufferCache = new Map<SfxName, AudioBuffer | 'procedural'>([
   ['chaos_blackout_slam', 'procedural'],
   ['chaos_switch_on', 'procedural'],
   ['follow_lanyard', 'procedural'],
+  ['ufo_warble', 'procedural'],
+  ['bowling_roll', 'procedural'],
+  ['bowling_crash', 'procedural'],
+  ['hired_fanfare', 'procedural'],
+  ['ordal_fanfare_big', 'procedural'],
+  ['spill_dingdong', 'procedural'],
+  ['spill_drama', 'procedural'],
+  ['spill_boom', 'procedural'],
+  ['spill_gasp', 'procedural'],
+  ['spill_buzzer', 'procedural'],
+  ['spill_boing', 'procedural'],
+  ['spill_powerdown', 'procedural'],
+  ['button_press', 'procedural'],
+  ['desk_slam', 'procedural'],
+  ['bass_drop', 'procedural'],
+  ['vine_boom', 'procedural'],
+  ['slide_whistle', 'procedural'],
+  ['whoosh', 'procedural'],
 ]);
+
+export function getMasterBus(ctx: AudioContext): AudioNode {
+  if (!masterBusGain || !masterLimiter) {
+    masterBusGain = ctx.createGain();
+    masterBusGain.gain.value = 0.9;
+    masterLimiter = ctx.createDynamicsCompressor();
+    masterLimiter.threshold.setValueAtTime(-3, ctx.currentTime);
+    masterLimiter.knee.setValueAtTime(12, ctx.currentTime);
+    masterLimiter.ratio.setValueAtTime(12, ctx.currentTime);
+    masterLimiter.attack.setValueAtTime(0.001, ctx.currentTime);
+    masterLimiter.release.setValueAtTime(0.22, ctx.currentTime);
+    masterBusGain.connect(masterLimiter);
+    masterLimiter.connect(ctx.destination);
+  }
+  return masterBusGain;
+}
 const pendingProbeMap = new Map<SfxName, Promise<AudioBuffer | 'procedural'>>();
 
 export function getSharedAudioContext(): AudioContext | null {
@@ -116,7 +170,7 @@ function synthStampHired(ctx: AudioContext): void {
   sub.frequency.exponentialRampToValueAtTime(38, now + 0.18);
   subGain.gain.setValueAtTime(0.65, now);
   subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-  sub.connect(subGain).connect(ctx.destination);
+  sub.connect(subGain).connect(getMasterBus(ctx));
   sub.start(now);
   sub.stop(now + 0.25);
 
@@ -129,7 +183,7 @@ function synthStampHired(ctx: AudioContext): void {
   const noiseGain = ctx.createGain();
   noiseGain.gain.setValueAtTime(0.35, now);
   noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
-  noise.connect(filter).connect(noiseGain).connect(ctx.destination);
+  noise.connect(filter).connect(noiseGain).connect(getMasterBus(ctx));
   noise.start(now);
 
   // Positive bright confirmation ding right after stamp
@@ -141,7 +195,7 @@ function synthStampHired(ctx: AudioContext): void {
   dingGain.gain.setValueAtTime(0.001, now);
   dingGain.gain.setValueAtTime(0.22, now + 0.08);
   dingGain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
-  ding.connect(dingGain).connect(ctx.destination);
+  ding.connect(dingGain).connect(getMasterBus(ctx));
   ding.start(now + 0.08);
   ding.stop(now + 0.44);
 }
@@ -166,7 +220,7 @@ function synthBuzzerReject(ctx: AudioContext): void {
       filter.frequency.setValueAtTime(950, now + startOffset);
       gain.gain.setValueAtTime(0.22, now + startOffset);
       gain.gain.exponentialRampToValueAtTime(0.01, now + endOffset);
-      osc.connect(filter).connect(gain).connect(ctx.destination);
+      osc.connect(filter).connect(gain).connect(getMasterBus(ctx));
       osc.start(now + startOffset);
       osc.stop(now + endOffset + 0.02);
     });
@@ -194,7 +248,7 @@ function synthEjectBoing(ctx: AudioContext): void {
   gain.gain.setValueAtTime(0.45, now);
   gain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
 
-  osc.connect(gain).connect(ctx.destination);
+  osc.connect(gain).connect(getMasterBus(ctx));
   lfo.start(now);
   osc.start(now);
   lfo.stop(now + 0.62);
@@ -212,7 +266,7 @@ function synthTrapdoorFall(ctx: AudioContext): void {
   whistle.frequency.exponentialRampToValueAtTime(105, now + 0.72);
   whistleGain.gain.setValueAtTime(0.28, now);
   whistleGain.gain.exponentialRampToValueAtTime(0.001, now + 0.75);
-  whistle.connect(whistleGain).connect(ctx.destination);
+  whistle.connect(whistleGain).connect(getMasterBus(ctx));
   whistle.start(now);
   whistle.stop(now + 0.76);
 
@@ -226,7 +280,7 @@ function synthTrapdoorFall(ctx: AudioContext): void {
   const noiseGain = ctx.createGain();
   noiseGain.gain.setValueAtTime(0.26, now);
   noiseGain.gain.exponentialRampToValueAtTime(0.001, now + 0.54);
-  noise.connect(filter).connect(noiseGain).connect(ctx.destination);
+  noise.connect(filter).connect(noiseGain).connect(getMasterBus(ctx));
   noise.start(now);
 }
 
@@ -244,7 +298,7 @@ function synthOrdalFanfare(ctx: AudioContext): void {
     osc.frequency.setValueAtTime(freq, start);
     gain.gain.setValueAtTime(0.28, start);
     gain.gain.exponentialRampToValueAtTime(0.001, start + dur);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(getMasterBus(ctx));
     osc.start(start);
     osc.stop(start + dur + 0.02);
   });
@@ -270,7 +324,7 @@ function synthPhkSiren(ctx: AudioContext): void {
   gain.gain.setValueAtTime(0.28, now + 0.95);
   gain.gain.exponentialRampToValueAtTime(0.001, now + 1.18);
 
-  osc.connect(filter).connect(gain).connect(ctx.destination);
+  osc.connect(filter).connect(gain).connect(getMasterBus(ctx));
   osc.start(now);
   osc.stop(now + 1.2);
 }
@@ -286,7 +340,7 @@ function synthFistPunch(ctx: AudioContext): void {
   zip.frequency.exponentialRampToValueAtTime(620, now + 0.12);
   zipGain.gain.setValueAtTime(0.24, now);
   zipGain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
-  zip.connect(zipGain).connect(ctx.destination);
+  zip.connect(zipGain).connect(getMasterBus(ctx));
   zip.start(now);
   zip.stop(now + 0.14);
 
@@ -299,7 +353,7 @@ function synthFistPunch(ctx: AudioContext): void {
   sub.frequency.exponentialRampToValueAtTime(36, tHit + 0.24);
   subGain.gain.setValueAtTime(0.72, tHit);
   subGain.gain.exponentialRampToValueAtTime(0.001, tHit + 0.28);
-  sub.connect(subGain).connect(ctx.destination);
+  sub.connect(subGain).connect(getMasterBus(ctx));
   sub.start(tHit);
   sub.stop(tHit + 0.29);
 
@@ -311,7 +365,7 @@ function synthFistPunch(ctx: AudioContext): void {
   const slapGain = ctx.createGain();
   slapGain.gain.setValueAtTime(0.45, tHit);
   slapGain.gain.exponentialRampToValueAtTime(0.001, tHit + 0.15);
-  slap.connect(filter).connect(slapGain).connect(ctx.destination);
+  slap.connect(filter).connect(slapGain).connect(getMasterBus(ctx));
   slap.start(tHit);
 }
 
@@ -326,7 +380,7 @@ function synthAnvilCrush(ctx: AudioContext): void {
   drop.frequency.exponentialRampToValueAtTime(160, now + 0.16);
   dropGain.gain.setValueAtTime(0.22, now);
   dropGain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
-  drop.connect(dropGain).connect(ctx.destination);
+  drop.connect(dropGain).connect(getMasterBus(ctx));
   drop.start(now);
   drop.stop(now + 0.18);
 
@@ -339,7 +393,7 @@ function synthAnvilCrush(ctx: AudioContext): void {
   thud.frequency.exponentialRampToValueAtTime(28, tSlam + 0.34);
   thudGain.gain.setValueAtTime(0.78, tSlam);
   thudGain.gain.exponentialRampToValueAtTime(0.001, tSlam + 0.38);
-  thud.connect(thudGain).connect(ctx.destination);
+  thud.connect(thudGain).connect(getMasterBus(ctx));
   thud.start(tSlam);
   thud.stop(tSlam + 0.4);
 
@@ -351,7 +405,7 @@ function synthAnvilCrush(ctx: AudioContext): void {
   const crunchGain = ctx.createGain();
   crunchGain.gain.setValueAtTime(0.48, tSlam);
   crunchGain.gain.exponentialRampToValueAtTime(0.001, tSlam + 0.21);
-  crunch.connect(filter).connect(crunchGain).connect(ctx.destination);
+  crunch.connect(filter).connect(crunchGain).connect(getMasterBus(ctx));
   crunch.start(tSlam);
 }
 
@@ -367,7 +421,7 @@ function synthCraneWinch(ctx: AudioContext): void {
   clang.frequency.exponentialRampToValueAtTime(320, tClamp + 0.12);
   clangGain.gain.setValueAtTime(0.26, tClamp);
   clangGain.gain.exponentialRampToValueAtTime(0.001, tClamp + 0.14);
-  clang.connect(clangGain).connect(ctx.destination);
+  clang.connect(clangGain).connect(getMasterBus(ctx));
   clang.start(tClamp);
   clang.stop(tClamp + 0.15);
 
@@ -383,7 +437,7 @@ function synthCraneWinch(ctx: AudioContext): void {
   filter.frequency.setValueAtTime(1100, tHoist);
   motorGain.gain.setValueAtTime(0.22, tHoist);
   motorGain.gain.exponentialRampToValueAtTime(0.001, tHoist + 0.88);
-  motor.connect(filter).connect(motorGain).connect(ctx.destination);
+  motor.connect(filter).connect(motorGain).connect(getMasterBus(ctx));
   motor.start(tHoist);
   motor.stop(tHoist + 0.9);
 }
@@ -411,7 +465,7 @@ function synthTornadoWhoosh(ctx: AudioContext): void {
   gain.gain.linearRampToValueAtTime(0.38, now + 0.25);
   gain.gain.exponentialRampToValueAtTime(0.001, now + 1.32);
 
-  noise.connect(filter).connect(gain).connect(ctx.destination);
+  noise.connect(filter).connect(gain).connect(getMasterBus(ctx));
   lfo.start(now);
   noise.start(now);
   lfo.stop(now + 1.35);
@@ -449,7 +503,7 @@ function createChaosBus(ctx: AudioContext, durationSec: number): GainNode {
   bus.gain.setValueAtTime(0.95, now);
   bus.gain.setValueAtTime(0.95, now + Math.max(0.2, durationSec - 0.18));
   bus.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
-  bus.connect(ctx.destination);
+  bus.connect(getMasterBus(ctx));
   activeChaosBusGain = bus;
   return bus;
 }
@@ -670,7 +724,7 @@ function synthChaosSwitchOn(ctx: AudioContext): void {
   const snapGain = ctx.createGain();
   snapGain.gain.setValueAtTime(0.42, now);
   snapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
-  snap.connect(hp).connect(snapGain).connect(ctx.destination);
+  snap.connect(hp).connect(snapGain).connect(getMasterBus(ctx));
   snap.start(now);
 
   const hum = ctx.createOscillator();
@@ -680,7 +734,7 @@ function synthChaosSwitchOn(ctx: AudioContext): void {
   hum.frequency.exponentialRampToValueAtTime(1046.5, now + 0.16);
   humGain.gain.setValueAtTime(0.2, now + 0.02);
   humGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-  hum.connect(humGain).connect(ctx.destination);
+  hum.connect(humGain).connect(getMasterBus(ctx));
   hum.start(now + 0.02);
   hum.stop(now + 0.25);
 }
@@ -697,7 +751,7 @@ function synthFollowLanyard(ctx: AudioContext): void {
   const shutterGain = ctx.createGain();
   shutterGain.gain.setValueAtTime(0.18, now);
   shutterGain.gain.exponentialRampToValueAtTime(0.001, now + 0.028);
-  shutter.connect(hp).connect(shutterGain).connect(ctx.destination);
+  shutter.connect(hp).connect(shutterGain).connect(getMasterBus(ctx));
   shutter.start(now);
 
   const tones: [number, number, number][] = [
@@ -712,10 +766,193 @@ function synthFollowLanyard(ctx: AudioContext): void {
     osc.frequency.setValueAtTime(freq, tStart);
     gain.gain.setValueAtTime(0.16, tStart);
     gain.gain.exponentialRampToValueAtTime(0.001, tStart + dur);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(getMasterBus(ctx));
     osc.start(tStart);
     osc.stop(tStart + dur + 0.015);
   });
+}
+
+function synthUfoWarble(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  const bus = getMasterBus(ctx);
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  const lfo = ctx.createOscillator();
+  const lfoGain = ctx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(320, now);
+  osc.frequency.linearRampToValueAtTime(980, now + 0.9);
+  osc.frequency.linearRampToValueAtTime(280, now + 1.5);
+  lfo.type = 'sine';
+  lfo.frequency.setValueAtTime(11, now);
+  lfoGain.gain.setValueAtTime(120, now);
+  lfo.connect(lfoGain).connect(osc.frequency);
+  gain.gain.setValueAtTime(0.02, now);
+  gain.gain.linearRampToValueAtTime(0.32, now + 0.3);
+  gain.gain.setValueAtTime(0.32, now + 1.1);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 1.55);
+  osc.connect(gain).connect(bus);
+  lfo.start(now); osc.start(now); lfo.stop(now + 1.6); osc.stop(now + 1.6);
+  // Beam hum shimmer
+  const hum = ctx.createOscillator();
+  const humGain = ctx.createGain();
+  hum.type = 'triangle';
+  hum.frequency.setValueAtTime(88, now + 0.22);
+  humGain.gain.setValueAtTime(0.12, now + 0.22);
+  humGain.gain.exponentialRampToValueAtTime(0.001, now + 1.4);
+  hum.connect(humGain).connect(bus);
+  hum.start(now + 0.22); hum.stop(now + 1.42);
+}
+function synthBowlingRoll(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  const noise = ctx.createBufferSource();
+  noise.buffer = createNoiseBuffer(ctx, 0.55);
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(420, now);
+  const g = ctx.createGain(); g.gain.setValueAtTime(0.3, now); g.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+  noise.connect(lp).connect(g).connect(getMasterBus(ctx)); noise.start(now);
+  const rumble = ctx.createOscillator(); const rg = ctx.createGain();
+  rumble.type = 'sine'; rumble.frequency.setValueAtTime(55, now);
+  rg.gain.setValueAtTime(0.35, now); rg.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+  rumble.connect(rg).connect(getMasterBus(ctx)); rumble.start(now); rumble.stop(now + 0.52);
+}
+function synthBowlingCrash(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  const bus = getMasterBus(ctx);
+  const sub = ctx.createOscillator(); const sg = ctx.createGain();
+  sub.type = 'sine'; sub.frequency.setValueAtTime(180, now); sub.frequency.exponentialRampToValueAtTime(38, now + 0.3);
+  sg.gain.setValueAtTime(0.8, now); sg.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+  sub.connect(sg).connect(bus); sub.start(now); sub.stop(now + 0.37);
+  for (let i = 0; i < 5; i++) {
+    const t = now + i * 0.06;
+    const o = ctx.createOscillator(); const og = ctx.createGain();
+    o.type = 'triangle'; o.frequency.setValueAtTime(900 + (i % 3) * 300, t); o.frequency.exponentialRampToValueAtTime(300, t + 0.12);
+    og.gain.setValueAtTime(0.3, t); og.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+    o.connect(og).connect(bus); o.start(t); o.stop(t + 0.15);
+  }
+  const noise = ctx.createBufferSource(); noise.buffer = createNoiseBuffer(ctx, 0.3);
+  const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.setValueAtTime(1400, now);
+  const ng = ctx.createGain(); ng.gain.setValueAtTime(0.5, now); ng.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+  noise.connect(bp).connect(ng).connect(bus); noise.start(now);
+}
+function synthHiredFanfare(ctx: AudioContext): void {
+  const now = ctx.currentTime; const bus = getMasterBus(ctx);
+  [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+    const t = now + i * 0.09;
+    const o = ctx.createOscillator(); const g = ctx.createGain();
+    o.type = 'triangle'; o.frequency.setValueAtTime(f, t);
+    g.gain.setValueAtTime(0.3, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+    o.connect(g).connect(bus); o.start(t); o.stop(t + 0.52);
+  });
+  for (let i = 0; i < 6; i++) {
+    const t = now + 0.4 + i * 0.07;
+    const o = ctx.createOscillator(); const g = ctx.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(1567 + (i % 3) * 200, t);
+    g.gain.setValueAtTime(0.14, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+    o.connect(g).connect(bus); o.start(t); o.stop(t + 0.32);
+  }
+}
+function synthOrdalFanfareBig(ctx: AudioContext): void {
+  synthHiredFanfare(ctx);
+  const now = ctx.currentTime; const bus = getMasterBus(ctx);
+  [1046.5, 1318.5, 1567.98].forEach((f, i) => {
+    const t = now + 0.55 + i * 0.12;
+    const o = ctx.createOscillator(); const g = ctx.createGain();
+    o.type = 'sawtooth'; o.frequency.setValueAtTime(f, t);
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(3200, t);
+    g.gain.setValueAtTime(0.16, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.7);
+    o.connect(lp).connect(g).connect(bus); o.start(t); o.stop(t + 0.72);
+  });
+}
+function synthSpillDingDong(ctx: AudioContext): void {
+  const now = ctx.currentTime; const bus = getMasterBus(ctx);
+  [[659.25, 0], [523.25, 0.32]].forEach(([f, off]) => {
+    const t = now + off;
+    const o = ctx.createOscillator(); const g = ctx.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(f, t);
+    g.gain.setValueAtTime(0.001, t); g.gain.linearRampToValueAtTime(0.32, t + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.55);
+    o.connect(g).connect(bus); o.start(t); o.stop(t + 0.58);
+  });
+}
+function synthSpillDrama(ctx: AudioContext): void {
+  const now = ctx.currentTime; const bus = getMasterBus(ctx);
+  [110, 116.54, 164.81].forEach((f, i) => {
+    const o = ctx.createOscillator(); const g = ctx.createGain(); const lp = ctx.createBiquadFilter();
+    o.type = 'sawtooth'; o.frequency.setValueAtTime(f * 0.9, now); o.frequency.linearRampToValueAtTime(f, now + 0.3);
+    lp.type = 'lowpass'; lp.frequency.setValueAtTime(900, now);
+    g.gain.setValueAtTime(0.12, now); g.gain.setValueAtTime(0.12, now + 1.4); g.gain.exponentialRampToValueAtTime(0.001, now + 1.7);
+    o.connect(lp).connect(g).connect(bus); o.start(now); o.stop(now + 1.72);
+  });
+}
+function synthSpillBoom(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  const o = ctx.createOscillator(); const g = ctx.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(120, now); o.frequency.exponentialRampToValueAtTime(28, now + 0.6);
+  g.gain.setValueAtTime(0.9, now); g.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
+  o.connect(g).connect(getMasterBus(ctx)); o.start(now); o.stop(now + 0.67);
+}
+function synthSpillGasp(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  const noise = ctx.createBufferSource(); noise.buffer = createNoiseBuffer(ctx, 0.4);
+  const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.setValueAtTime(1800, now); bp.Q.setValueAtTime(2, now);
+  const g = ctx.createGain(); g.gain.setValueAtTime(0.001, now); g.gain.linearRampToValueAtTime(0.35, now + 0.15); g.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+  noise.connect(bp).connect(g).connect(getMasterBus(ctx)); noise.start(now);
+}
+function synthSpillBuzzer(ctx: AudioContext): void { synthBuzzerReject(ctx); }
+function synthSpillBoing(ctx: AudioContext): void { synthEjectBoing(ctx); }
+function synthSpillPowerdown(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  const o = ctx.createOscillator(); const g = ctx.createGain(); const lp = ctx.createBiquadFilter();
+  o.type = 'sawtooth'; o.frequency.setValueAtTime(220, now); o.frequency.exponentialRampToValueAtTime(30, now + 0.5);
+  lp.type = 'lowpass'; lp.frequency.setValueAtTime(600, now);
+  g.gain.setValueAtTime(0.28, now); g.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+  o.connect(lp).connect(g).connect(getMasterBus(ctx)); o.start(now); o.stop(now + 0.54);
+}
+function synthButtonPress(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  const o = ctx.createOscillator(); const g = ctx.createGain();
+  o.type = 'square'; o.frequency.setValueAtTime(180, now); o.frequency.exponentialRampToValueAtTime(70, now + 0.1);
+  g.gain.setValueAtTime(0.35, now); g.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+  o.connect(g).connect(getMasterBus(ctx)); o.start(now); o.stop(now + 0.14);
+}
+function synthDeskSlam(ctx: AudioContext): void {
+  const now = ctx.currentTime; const bus = getMasterBus(ctx);
+  const sub = ctx.createOscillator(); const sg = ctx.createGain();
+  sub.type = 'sine'; sub.frequency.setValueAtTime(160, now); sub.frequency.exponentialRampToValueAtTime(32, now + 0.3);
+  sg.gain.setValueAtTime(0.85, now); sg.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+  sub.connect(sg).connect(bus); sub.start(now); sub.stop(now + 0.36);
+  const noise = ctx.createBufferSource(); noise.buffer = createNoiseBuffer(ctx, 0.18);
+  const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.setValueAtTime(720, now);
+  const ng = ctx.createGain(); ng.gain.setValueAtTime(0.55, now); ng.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+  noise.connect(bp).connect(ng).connect(bus); noise.start(now);
+}
+function synthBassDrop(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  const o = ctx.createOscillator(); const g = ctx.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(140, now); o.frequency.exponentialRampToValueAtTime(30, now + 0.5);
+  g.gain.setValueAtTime(0.9, now); g.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+  o.connect(g).connect(getMasterBus(ctx)); o.start(now); o.stop(now + 0.57);
+}
+function synthVineBoom(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  const o = ctx.createOscillator(); const g = ctx.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(90, now); o.frequency.exponentialRampToValueAtTime(24, now + 1.1);
+  g.gain.setValueAtTime(0.95, now); g.gain.exponentialRampToValueAtTime(0.001, now + 1.15);
+  o.connect(g).connect(getMasterBus(ctx)); o.start(now); o.stop(now + 1.17);
+}
+function synthSlideWhistle(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  const o = ctx.createOscillator(); const g = ctx.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(1800, now); o.frequency.exponentialRampToValueAtTime(300, now + 0.45);
+  g.gain.setValueAtTime(0.28, now); g.gain.exponentialRampToValueAtTime(0.001, now + 0.47);
+  o.connect(g).connect(getMasterBus(ctx)); o.start(now); o.stop(now + 0.49);
+}
+function synthWhoosh(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  const noise = ctx.createBufferSource(); noise.buffer = createNoiseBuffer(ctx, 0.4);
+  const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.setValueAtTime(600, now); bp.frequency.exponentialRampToValueAtTime(2200, now + 0.35);
+  const g = ctx.createGain(); g.gain.setValueAtTime(0.001, now); g.gain.linearRampToValueAtTime(0.35, now + 0.15); g.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+  noise.connect(bp).connect(g).connect(getMasterBus(ctx)); noise.start(now);
 }
 
 function playProceduralSfx(ctx: AudioContext, name: SfxName): void {
@@ -765,6 +1002,24 @@ function playProceduralSfx(ctx: AudioContext, name: SfxName): void {
     case 'follow_lanyard':
       synthFollowLanyard(ctx);
       break;
+    case 'ufo_warble': synthUfoWarble(ctx); break;
+    case 'bowling_roll': synthBowlingRoll(ctx); break;
+    case 'bowling_crash': synthBowlingCrash(ctx); break;
+    case 'hired_fanfare': synthHiredFanfare(ctx); break;
+    case 'ordal_fanfare_big': synthOrdalFanfareBig(ctx); break;
+    case 'spill_dingdong': synthSpillDingDong(ctx); break;
+    case 'spill_drama': synthSpillDrama(ctx); break;
+    case 'spill_boom': synthSpillBoom(ctx); break;
+    case 'spill_gasp': synthSpillGasp(ctx); break;
+    case 'spill_buzzer': synthSpillBuzzer(ctx); break;
+    case 'spill_boing': synthSpillBoing(ctx); break;
+    case 'spill_powerdown': synthSpillPowerdown(ctx); break;
+    case 'button_press': synthButtonPress(ctx); break;
+    case 'desk_slam': synthDeskSlam(ctx); break;
+    case 'bass_drop': synthBassDrop(ctx); break;
+    case 'vine_boom': synthVineBoom(ctx); break;
+    case 'slide_whistle': synthSlideWhistle(ctx); break;
+    case 'whoosh': synthWhoosh(ctx); break;
   }
 }
 
@@ -787,7 +1042,7 @@ export async function playSfx(name: SfxName, audioUnlocked: boolean): Promise<vo
     src.buffer = resolved;
     const gain = ctx.createGain();
     gain.gain.value = 0.8;
-    src.connect(gain).connect(ctx.destination);
+    src.connect(gain).connect(getMasterBus(ctx));
     src.start();
     return;
   }

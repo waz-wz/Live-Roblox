@@ -56,6 +56,86 @@ import {
   WATER_DISPENSER_POS,
   type Vec3,
 } from '../../scene/layoutConstants';
+import { useRef } from 'react';
+import { useFrame } from '@react-three/fiber';
+import { useGameStore } from '../../store/gameStore';
+import type { StageFxType } from '../../types/game';
+
+const CROWD_JUMP_DURATION = 0.45;
+
+function CrowdJumpCharacter({
+  employee,
+  scale,
+  hasLanyard,
+  hasBroom,
+  faceMood,
+  animation,
+  fxType,
+  fxId,
+  position,
+  rotation,
+}: {
+  employee: EmployeeSlot | null;
+  scale?: number;
+  hasLanyard?: boolean;
+  hasBroom?: boolean;
+  faceMood?: import('../../lib/textures').FaceMood;
+  animation?: import('../BlockyCharacter').CharacterAnimation;
+  fxType: StageFxType | null;
+  fxId: string | null;
+  position?: Vec3;
+  rotation?: [number, number, number];
+}) {
+  const charRef = useRef<THREE.Group>(null);
+  const lastFxIdRef = useRef<string | null>(null);
+  const jumpStartRef = useRef(0);
+  useFrame((_, delta) => {
+    const dt = Math.min(delta, 0.05);
+    const ch = charRef.current;
+    if (!ch) return;
+    const isTrigger =
+      (fxType === 'rejected_trapdoor' ||
+        fxType === 'rejected_eject' ||
+        fxType === 'rejected_giant_fist' ||
+        fxType === 'rejected_cv_crush' ||
+        fxType === 'rejected_crane_hook' ||
+        fxType === 'rejected_tornado_spin' ||
+        fxType === 'rejected_ufo_abduct' ||
+        fxType === 'rejected_bowling_strike' ||
+        fxType === 'hired' ||
+        fxType === 'ordal' ||
+        fxType === 'spill_aib') &&
+      fxId &&
+      fxId !== lastFxIdRef.current;
+    if (isTrigger) {
+      lastFxIdRef.current = fxId;
+      jumpStartRef.current = performance.now();
+    }
+    const elapsed = (performance.now() - jumpStartRef.current) / 1000;
+    const p = Math.min(elapsed / CROWD_JUMP_DURATION, 1);
+    const jumpY = p >= 1 ? 0 : Math.sin(p * Math.PI) * 0.34 * (1 - p * 0.3);
+    const basePos = position ?? [0, 0, 0];
+    ch.position.set(basePos[0], basePos[1] + jumpY, basePos[2]);
+    if (rotation) ch.rotation.set(rotation[0], rotation[1], rotation[2]);
+    if (p < 1) ch.rotation.z = rotation ? rotation[2] + Math.sin(p * Math.PI * 4) * 0.12 : Math.sin(p * Math.PI * 4) * 0.12;
+    else ch.rotation.z = THREE.MathUtils.lerp(ch.rotation.z, rotation ? rotation[2] : 0, dt * 8);
+  });
+  return (
+    <group ref={charRef} position={position} rotation={rotation}>
+      <BlockyCharacter
+        scale={scale ?? 0.78}
+        shirtColor={employee?.shirtColor ?? '#1f2937'}
+        username={employee?.username ?? ''}
+        gender={employee?.gender ?? 'male'}
+        appearanceSeed={employee?.appearanceSeed ?? 'default'}
+        faceMood={faceMood ?? 'working'}
+        animation={animation ?? 'idle'}
+        hasLanyard={hasLanyard}
+        hasBroom={hasBroom}
+      />
+    </group>
+  );
+}
 
 interface OfficeEnvironmentProps {
   cubicleEmployees: (EmployeeSlot | null)[];
@@ -65,6 +145,9 @@ interface OfficeEnvironmentProps {
   walkingActorIds?: string[];
   /** Seated staff temporarily away from their chair roaming the office hall. */
   roamingActorIds?: string[];
+  /** Trigger crowd jumps on this FX event id/type. */
+  fxType: StageFxType | null;
+  fxId: string | null;
 }
 
 const CUBICLE_ACCENTS = ['#38bdf8', '#22c55e', '#f59e0b', '#a855f7', '#ec4899', '#14b8a6'];
@@ -748,12 +831,16 @@ function CubicleUnit({
   employee,
   isWalkingIn = false,
   isRoaming = false,
+  fxType,
+  fxId,
 }: {
   index: number;
   position: Vec3;
   employee: EmployeeSlot | null;
   isWalkingIn?: boolean;
   isRoaming?: boolean;
+  fxType?: StageFxType | null;
+  fxId?: string | null;
 }) {
   const nameplateTex = useMemo(
     () => (employee ? createNameplateTexture(employee.username, `KUBIKEL #${index + 1}`) : null),
@@ -799,17 +886,16 @@ function CubicleUnit({
       {employee && deskClaimed && (
         <group>
           {showSeatedCharacter && (
-            <BlockyCharacter
+            <CrowdJumpCharacter
               position={CUBICLE_SEAT_OFFSET}
               rotation={[0, Math.PI, 0]}
+              employee={employee}
               scale={0.78}
-              shirtColor={employee.shirtColor}
-              username={employee.username}
-              gender={employee.gender}
-              appearanceSeed={employee.appearanceSeed}
               faceMood="working"
               animation="typing"
               hasLanyard
+              fxType={fxType ?? null}
+              fxId={fxId ?? null}
             />
           )}
           {nameplateMat && (
@@ -827,6 +913,8 @@ export function OfficeEnvironment({
   commissioner,
   walkingActorIds = [],
   roamingActorIds = [],
+  fxType = null,
+  fxId = null,
 }: OfficeEnvironmentProps) {
   const commissionerTex = useMemo(() => createCommissionerTexture(commissioner), [commissioner]);
   const commissionerMat = useMemo(
@@ -936,6 +1024,8 @@ export function OfficeEnvironment({
             employee={emp}
             isWalkingIn={Boolean(emp && walkingActorIds.includes(emp.id))}
             isRoaming={Boolean(emp && roamingActorIds.includes(emp.id))}
+            fxType={fxType}
+            fxId={fxId}
           />
         );
       })}
@@ -955,20 +1045,18 @@ export function OfficeEnvironment({
         const intern = internEmployees[idx];
         if (!intern || walkingActorIds.includes(intern.id)) return null;
         return (
-          <group key={intern.id} position={pos}>
-            <BlockyCharacter
-              position={[0, 0.03, 0]}
-              rotation={[0, -0.45, 0]}
-              scale={0.84}
-              shirtColor={intern.shirtColor}
-              username={intern.username}
-              gender={intern.gender}
-              appearanceSeed={intern.appearanceSeed}
-              faceMood="intern"
-              animation="sweeping"
-              hasBroom
-            />
-          </group>
+          <CrowdJumpCharacter
+            key={intern.id}
+            position={[pos[0], pos[1] + 0.03, pos[2]]}
+            rotation={[0, -0.45, 0]}
+            employee={intern}
+            scale={0.84}
+            faceMood="intern"
+            animation="sweeping"
+            hasBroom
+            fxType={fxType}
+            fxId={fxId}
+          />
         );
       })}
     </group>

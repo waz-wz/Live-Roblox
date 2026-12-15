@@ -92,6 +92,8 @@ function EphemeralPhysicsActor({ actor }: { actor: LaunchedActor }) {
 const SCISSOR_PAIRS = [0, 1, 2, 3];
 const CLAW_YAWS = [0, (Math.PI * 2) / 3, (Math.PI * 4) / 3];
 const DEBRIS_INDICES = [0, 1, 2, 3, 4, 5];
+const UFO_BEAM_SEGMENTS = [0, 1, 2, 3, 4, 5, 6, 7];
+const BOWLING_PIN_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 const easeInQuad = (t: number) => t * t;
@@ -140,6 +142,41 @@ const RIG_MAT = {
     depthWrite: false,
   }),
   debrisPaper: stdMat('#fefce8', { roughness: 0.7 }),
+  ufoHull: stdMat('#1e293b', { metalness: 0.65, roughness: 0.22 }),
+  ufoDome: stdMat('#64748b', { metalness: 0.55, roughness: 0.28 }),
+  ufoGlowRing: new THREE.MeshBasicMaterial({
+    color: '#06b6d4',
+    transparent: true,
+    opacity: 0.6,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  }),
+  ufoBeam: new THREE.MeshBasicMaterial({
+    color: '#38bdf8',
+    transparent: true,
+    opacity: 0.38,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  }),
+  ufoBeamCore: new THREE.MeshBasicMaterial({
+    color: '#e0f2fe',
+    transparent: true,
+    opacity: 0.55,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  }),
+  ufoPulse: new THREE.MeshBasicMaterial({
+    color: '#facc15',
+    transparent: true,
+    opacity: 0.5,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  }),
+  bowlingBall: stdMat('#0f172a', { metalness: 0.15, roughness: 0.65 }),
+  bowlingPinBody: stdMat('#f8fafc', { roughness: 0.45 }),
+  bowlingPinStripe: stdMat('#ef4444', { roughness: 0.35 }),
+  impactSpark: basicMat('#fef08a'),
+  impactDust: basicMat('#94a3b8'),
 };
 
 const RIG_GEO = {
@@ -175,6 +212,19 @@ const RIG_GEO = {
 
   // 6. Tornado Debris Streaks
   debrisSheet: boxGeo(0.3, 0.04, 0.2),
+
+  // 7. UFO Abduct Saucer + Tractor Beam
+  ufoHull: new THREE.CylinderGeometry(2.2, 1.8, 0.6, 16),
+  ufoDome: new THREE.SphereGeometry(0.7, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2),
+  ufoGlowRing: new THREE.TorusGeometry(2.5, 0.08, 8, 32),
+  ufoBeam: new THREE.ConeGeometry(0.75, 4.2, 16, 1, true),
+  ufoBeamCore: new THREE.ConeGeometry(0.28, 4.2, 8, 1, true),
+  ufoPulseRing: new THREE.RingGeometry(0.4, 2.8, 24),
+
+  // 8. Bowling Ball + 10 Pin Rack
+  bowlingBall: new THREE.SphereGeometry(0.38, 16, 12),
+  bowlingPin: new THREE.CylinderGeometry(0.12, 0.055, 0.6, 8),
+  pinStripe: boxGeo(0.09, 0.02, 0.14),
 };
 
 interface ActiveChoreoState {
@@ -210,6 +260,19 @@ function RejectContraptionsRig({
   const debrisRefs = useRef<(THREE.Mesh | null)[]>([]);
 
   const victimGroupRef = useRef<THREE.Group>(null);
+
+  const ufoGroupRef = useRef<THREE.Group>(null);
+  const ufoBeamRef = useRef<THREE.Group>(null);
+  const ufoPulseRef = useRef<THREE.Mesh>(null);
+  const ufoGlowRef = useRef<THREE.Mesh>(null);
+
+  const bowlingGroupRef = useRef<THREE.Group>(null);
+  const bowlingBallRef = useRef<THREE.Mesh>(null);
+  const bowlingPinRefs = useRef<(THREE.Group | null)[]>([]);
+
+  const impactParticlesRef = useRef<THREE.InstancedMesh>(null);
+  const impactParticleCount = 35;
+  const impactParticleDataRef = useRef<{ vx: number; vy: number; vz: number; tx: number; ty: number; tz: number; spin: number }[]>([]);
 
   const choreoRef = useRef<ActiveChoreoState>({
     id: '',
@@ -265,7 +328,9 @@ function RejectContraptionsRig({
       type === 'rejected_giant_fist' ||
       type === 'rejected_cv_crush' ||
       type === 'rejected_crane_hook' ||
-      type === 'rejected_tornado_spin';
+      type === 'rejected_tornado_spin' ||
+      type === 'rejected_ufo_abduct' ||
+      type === 'rejected_bowling_strike';
 
     if (!needsRig) {
       choreoRef.current.active = false;
@@ -304,6 +369,24 @@ function RejectContraptionsRig({
           }
         }, 340)
       );
+    } else if (type === 'rejected_ufo_abduct') {
+      // Beam down ramp (220ms) -> lift-off at 700ms -> full abduction at 1300ms
+      timers.push(
+        setTimeout(() => {
+          if (choreoRef.current.id === id) {
+            setVictimPose('dangling');
+          }
+        }, 220)
+      );
+    } else if (type === 'rejected_bowling_strike') {
+      // Bowl roll anticipation (180ms) -> pin strike at 520ms
+      timers.push(
+        setTimeout(() => {
+          if (choreoRef.current.id === id) {
+            setVictimPose('panic');
+          }
+        }, 520)
+      );
     }
 
     timers.push(
@@ -312,7 +395,7 @@ function RejectContraptionsRig({
           choreoRef.current.active = false;
           setVictimActor(null);
         }
-      }, 1620)
+      }, type === 'rejected_ufo_abduct' || type === 'rejected_bowling_strike' ? 2100 : 1620)
     );
 
     return () => {
@@ -331,6 +414,9 @@ function RejectContraptionsRig({
       if (crushWaveRef.current) crushWaveRef.current.visible = false;
       if (craneGroupRef.current) craneGroupRef.current.visible = false;
       if (tornadoGroupRef.current) tornadoGroupRef.current.visible = false;
+      if (ufoGroupRef.current) ufoGroupRef.current.visible = false;
+      if (bowlingGroupRef.current) bowlingGroupRef.current.visible = false;
+      if (impactParticlesRef.current) impactParticlesRef.current.visible = false;
       if (victimGroupRef.current) victimGroupRef.current.visible = false;
     };
 
@@ -351,6 +437,8 @@ function RejectContraptionsRig({
     if (crushWaveRef.current) crushWaveRef.current.visible = false;
     if (craneGroupRef.current) craneGroupRef.current.visible = ch.type === 'rejected_crane_hook';
     if (tornadoGroupRef.current) tornadoGroupRef.current.visible = ch.type === 'rejected_tornado_spin';
+    if (ufoGroupRef.current) ufoGroupRef.current.visible = ch.type === 'rejected_ufo_abduct';
+    if (bowlingGroupRef.current) bowlingGroupRef.current.visible = ch.type === 'rejected_bowling_strike';
 
     const victim = victimGroupRef.current;
 
@@ -385,6 +473,24 @@ function RejectContraptionsRig({
             victim.scale.set(0.9, 1.1, 0.9);
           }
         }
+      }
+      // Pooled impact burst on trapdoor trigger (t=0.13)
+      if (impactParticlesRef.current && t > 0.13 && t < 0.9) {
+        impactParticlesRef.current.visible = true;
+        const dummy = new THREE.Object3D();
+        const p = clamp01((t - 0.13) / 0.77);
+        const dist = easeOutCubic(p) * 2.0;
+        for (let i = 0; i < impactParticleCount; i++) {
+          const ang = (i / impactParticleCount) * Math.PI * 2 + i * 0.4;
+          dummy.position.set(cx + Math.cos(ang) * dist * 0.5, 0.3 + Math.sin(p * Math.PI) * 0.9 - p * p * 2.2, cz + Math.sin(ang) * dist * 0.5);
+          dummy.rotation.set(p * 7 + i, p * 5, i);
+          dummy.scale.setScalar(Math.max(0.01, 1 - p * 0.6));
+          dummy.updateMatrix();
+          impactParticlesRef.current.setMatrixAt(i, dummy.matrix);
+        }
+        impactParticlesRef.current.instanceMatrix.needsUpdate = true;
+      } else if (impactParticlesRef.current) {
+        impactParticlesRef.current.visible = false;
       }
       return;
     }
@@ -422,6 +528,24 @@ function RejectContraptionsRig({
             victim.scale.set(slim, stretch, slim);
           }
         }
+      }
+      // Pooled impact burst on eject launch (t=0.15)
+      if (impactParticlesRef.current && t > 0.15 && t < 1.0) {
+        impactParticlesRef.current.visible = true;
+        const dummy = new THREE.Object3D();
+        const p = clamp01((t - 0.15) / 0.85);
+        const dist = easeOutCubic(p) * 2.3;
+        for (let i = 0; i < impactParticleCount; i++) {
+          const ang = (i / impactParticleCount) * Math.PI * 2 + i * 0.35;
+          dummy.position.set(cx + Math.cos(ang) * dist * 0.6, 0.2 + Math.sin(p * Math.PI) * 1.4 - p * p * 1.5, cz + Math.sin(ang) * dist * 0.5);
+          dummy.rotation.set(p * 9 + i, p * 6, i);
+          dummy.scale.setScalar(Math.max(0.01, 1 - p * 0.55));
+          dummy.updateMatrix();
+          impactParticlesRef.current.setMatrixAt(i, dummy.matrix);
+        }
+        impactParticlesRef.current.instanceMatrix.needsUpdate = true;
+      } else if (impactParticlesRef.current) {
+        impactParticlesRef.current.visible = false;
       }
       return;
     }
@@ -532,6 +656,24 @@ function RejectContraptionsRig({
           }
         }
       }
+      // Pooled impact burst on fist hit (t=0.28)
+      if (impactParticlesRef.current && t > 0.28 && t < 1.1) {
+        impactParticlesRef.current.visible = true;
+        const dummy = new THREE.Object3D();
+        const p = clamp01((t - 0.28) / 0.82);
+        const dist = easeOutCubic(p) * 2.4;
+        for (let i = 0; i < impactParticleCount; i++) {
+          const ang = (i / impactParticleCount) * Math.PI * 2 + i * 0.4;
+          dummy.position.set(cx + Math.cos(ang) * dist * 0.7, 1.1 + Math.sin(p * Math.PI) * 1.2 - p * p * 1.8, cz + Math.sin(ang) * dist * 0.5);
+          dummy.rotation.set(p * 7 + i, p * 5, i);
+          dummy.scale.setScalar(Math.max(0.01, 1 - p * 0.6));
+          dummy.updateMatrix();
+          impactParticlesRef.current.setMatrixAt(i, dummy.matrix);
+        }
+        impactParticlesRef.current.instanceMatrix.needsUpdate = true;
+      } else if (impactParticlesRef.current) {
+        impactParticlesRef.current.visible = false;
+      }
       return;
     }
 
@@ -601,6 +743,24 @@ function RejectContraptionsRig({
           }
         }
       }
+      // Pooled impact burst on CV stamp slam (t=0.31)
+      if (impactParticlesRef.current && t > 0.31 && t < 1.15) {
+        impactParticlesRef.current.visible = true;
+        const dummy = new THREE.Object3D();
+        const p = clamp01((t - 0.31) / 0.84);
+        const dist = easeOutCubic(p) * 2.6;
+        for (let i = 0; i < impactParticleCount; i++) {
+          const ang = (i / impactParticleCount) * Math.PI * 2 + i * 0.5;
+          dummy.position.set(cx + Math.cos(ang) * dist * 0.6, 0.3 + Math.sin(p * Math.PI) * 1.1 - p * p * 1.6, cz + Math.sin(ang) * dist * 0.5);
+          dummy.rotation.set(p * 6 + i, p * 7, i);
+          dummy.scale.setScalar(Math.max(0.01, 1 - p * 0.5));
+          dummy.updateMatrix();
+          impactParticlesRef.current.setMatrixAt(i, dummy.matrix);
+        }
+        impactParticlesRef.current.instanceMatrix.needsUpdate = true;
+      } else if (impactParticlesRef.current) {
+        impactParticlesRef.current.visible = false;
+      }
       return;
     }
 
@@ -646,6 +806,24 @@ function RejectContraptionsRig({
         victim.position.set(cx - swayZ * 0.35, victimY, cz);
         victim.rotation.set(0, APPLICANT_SEATED_YAW + Math.sin(t * 7.5) * 0.18, swayZ);
         victim.scale.set(1, 1, 1);
+      }
+      // Pooled impact burst on crane clamp (t=0.5)
+      if (impactParticlesRef.current && t > 0.5 && t < 1.3) {
+        impactParticlesRef.current.visible = true;
+        const dummy = new THREE.Object3D();
+        const p = clamp01((t - 0.5) / 0.8);
+        const dist = easeOutCubic(p) * 2.0;
+        for (let i = 0; i < impactParticleCount; i++) {
+          const ang = (i / impactParticleCount) * Math.PI * 2 + i * 0.3;
+          dummy.position.set(cx + Math.cos(ang) * dist * 0.6, 0.6 + Math.sin(p * Math.PI) * 1.3 - p * p * 1.7, cz + Math.sin(ang) * dist * 0.5);
+          dummy.rotation.set(p * 8 + i, p * 6, i);
+          dummy.scale.setScalar(Math.max(0.01, 1 - p * 0.55));
+          dummy.updateMatrix();
+          impactParticlesRef.current.setMatrixAt(i, dummy.matrix);
+        }
+        impactParticlesRef.current.instanceMatrix.needsUpdate = true;
+      } else if (impactParticlesRef.current) {
+        impactParticlesRef.current.visible = false;
       }
       return;
     }
@@ -736,6 +914,248 @@ function RejectContraptionsRig({
           victim.scale.setScalar(s);
         }
       }
+      // Pooled impact particles burst for tornado spin (papers fly outward)
+      if (impactParticlesRef.current && t > 0.2 && t < 1.2) {
+        impactParticlesRef.current.visible = true;
+        const dummy = new THREE.Object3D();
+        for (let i = 0; i < impactParticleCount; i++) {
+          const ang = (i / impactParticleCount) * Math.PI * 2 + t * 8;
+          const rad = 0.3 + Math.sin(t * 3 + i) * 0.4 + (t - 0.2) * 1.2;
+          const y = 0.5 + Math.sin(t * 6 + i * 1.7) * 0.6 + i * 0.03;
+          dummy.position.set(cx + Math.cos(ang) * rad, y, cz + Math.sin(ang) * rad);
+          dummy.rotation.set(t * 6 + i, t * 8, i);
+          dummy.scale.setScalar(Math.max(0.01, 1 - (t - 0.2) * 0.5));
+          dummy.updateMatrix();
+          impactParticlesRef.current.setMatrixAt(i, dummy.matrix);
+        }
+        impactParticlesRef.current.instanceMatrix.needsUpdate = true;
+      } else if (impactParticlesRef.current) {
+        impactParticlesRef.current.visible = false;
+      }
+      return;
+    }
+
+    // -----------------------------------------------------------------------
+    // 7. REJECTED_UFO_ABDUCT: Saucer hover -> beam down ramp -> slow lift -> suck into saucer + fly-away
+    // -----------------------------------------------------------------------
+    if (ch.type === 'rejected_ufo_abduct') {
+      let ufoY = 7.5;
+      let beamScale = 0;
+      let pulseScale = 0.01;
+      let victimY = 0.05;
+      let victimScale = 1;
+
+      if (t < 0.22) {
+        // Saucer descends from 7.5 to 4.2, beam ramps up
+        const p = easeOutCubic(t / 0.22);
+        ufoY = THREE.MathUtils.lerp(7.5, 4.2, p);
+        beamScale = p;
+        pulseScale = 0.01;
+      } else if (t < 0.7) {
+        // Beam fully on, saucer hovers, victim trembles then starts lifting slowly
+        const p = (t - 0.22) / 0.48;
+        ufoY = 4.2 + Math.sin(t * 8) * 0.08;
+        beamScale = 1;
+        pulseScale = 0.5 + p * 1.2;
+        victimY = 0.05 + easeInCubic(Math.max(0, p - 0.2)) * 1.2;
+      } else if (t < 1.3) {
+        // Victim sucked up into saucer with scale-down
+        const p = clamp01((t - 0.7) / 0.6);
+        ufoY = 4.2 + easeOutCubic(p) * 1.8;
+        beamScale = 1 - p * 0.3;
+        pulseScale = 1.7 + p * 2;
+        victimY = 1.25 + easeInCubic(p) * 3.2;
+        victimScale = Math.max(0.01, 1 - easeInCubic(p) * 0.95);
+      } else if (t < 2.05) {
+        // Saucer flies away diagonally, beam off
+        const p = clamp01((t - 1.3) / 0.75);
+        ufoY = 6.0 + easeInQuad(p) * 4;
+        beamScale = Math.max(0, 0.7 - p * 0.7);
+        pulseScale = 3.7 + p * 1;
+        victimScale = 0;
+      } else if (ufoGroupRef.current) {
+        ufoGroupRef.current.visible = false;
+        beamScale = 0;
+      }
+
+      if (ufoGroupRef.current) {
+        const flyP = t > 1.3 ? clamp01((t - 1.3) / 0.75) : 0;
+        ufoGroupRef.current.position.set(
+          cx + easeInQuad(flyP) * 5,
+          ufoY,
+          cz - easeInQuad(flyP) * 2
+        );
+        ufoGroupRef.current.rotation.y += dt * 2.5;
+        ufoGroupRef.current.rotation.z = Math.sin(t * 6) * 0.06;
+      }
+      if (ufoBeamRef.current) {
+        ufoBeamRef.current.scale.set(beamScale, 1, beamScale);
+        ufoBeamRef.current.visible = beamScale > 0.02;
+      }
+      if (ufoPulseRef.current) {
+        ufoPulseRef.current.scale.setScalar(Math.max(0.01, pulseScale));
+        ufoPulseRef.current.visible = beamScale > 0.02;
+      }
+      if (ufoGlowRef.current) {
+        const glowPulse = 0.6 + Math.sin(t * 18) * 0.25;
+        (ufoGlowRef.current.material as THREE.MeshBasicMaterial).opacity = glowPulse * beamScale;
+      }
+      RIG_MAT.ufoBeam.opacity = 0.38 * beamScale;
+      RIG_MAT.ufoBeamCore.opacity = 0.55 * beamScale;
+      RIG_MAT.ufoPulse.opacity = 0.5 * beamScale;
+
+      if (victim) {
+        victim.visible = !hasSeatedApplicant && t < 1.35 && victimScale > 0.02;
+        const wobble = Math.sin(t * 10) * 0.08 * beamScale;
+        victim.position.set(cx + wobble, victimY, cz);
+        victim.rotation.set(
+          Math.sin(t * 7) * 0.1 * beamScale,
+          APPLICANT_SEATED_YAW + t * 1.2 * beamScale,
+          Math.cos(t * 8) * 0.12 * beamScale
+        );
+        victim.scale.setScalar(victimScale);
+      }
+      // Dust particles swirling up into beam
+      if (impactParticlesRef.current && beamScale > 0.1) {
+        impactParticlesRef.current.visible = true;
+        const dummy = new THREE.Object3D();
+        for (let i = 0; i < impactParticleCount; i++) {
+          const ang = (i / impactParticleCount) * Math.PI * 2 + t * 12;
+          const rad = 0.5 + Math.sin(i * 2.3) * 0.15;
+          const riseY = (t * 1.8 + i * 0.12) % 3.8;
+          dummy.position.set(cx + Math.cos(ang) * rad, 0.3 + riseY, cz + Math.sin(ang) * rad);
+          dummy.rotation.set(t * 5 + i, t * 7, i);
+          dummy.scale.setScalar(0.6);
+          dummy.updateMatrix();
+          impactParticlesRef.current.setMatrixAt(i, dummy.matrix);
+        }
+        impactParticlesRef.current.instanceMatrix.needsUpdate = true;
+      } else if (impactParticlesRef.current) {
+        impactParticlesRef.current.visible = false;
+      }
+      return;
+    }
+
+    // -----------------------------------------------------------------------
+    // 8. REJECTED_BOWLING_STRIKE: Ball rolls in -> victim as pin rack -> pins scatter + victim rocket launch
+    // -----------------------------------------------------------------------
+    if (ch.type === 'rejected_bowling_strike') {
+      const ballStartZ = cz + 6;
+      const ballImpactZ = cz + 0.4;
+      let ballZ = ballStartZ;
+      let ballY = 0.38;
+      let victimX = cx;
+      let victimY = 0.05;
+      let victimZ = cz;
+      let victimRotX = 0;
+      let victimRotY = APPLICANT_SEATED_YAW;
+      let victimRotZ = 0;
+      let victimScaleY = 1;
+      let victimScaleXZ = 1;
+
+      if (t < 0.18) {
+        // Anticipation: victim shivers, ball appears at spawn
+        ballZ = ballStartZ;
+        ballY = 0.38;
+        const shiver = Math.sin(t * 50) * 0.02;
+        victimX = cx + shiver;
+      } else if (t < 0.52) {
+        // Ball rolls toward victim (accelerating)
+        const p = clamp01((t - 0.18) / 0.34);
+        ballZ = THREE.MathUtils.lerp(ballStartZ, ballImpactZ, easeInCubic(p));
+        ballY = 0.38 + Math.abs(Math.sin(p * Math.PI * 4)) * 0.02;
+      } else if (t < 0.85) {
+        // Impact: ball stops, pins scatter, victim rockets upward/backward
+        const p = clamp01((t - 0.52) / 0.33);
+        ballZ = ballImpactZ;
+        ballY = 0.38 - p * 0.1;
+        victimY = 0.05 + easeOutCubic(p) * 3.8;
+        victimZ = cz - easeInQuad(p) * 1.5;
+        victimX = cx + easeOutCubic(p) * 1.2;
+        victimRotX = -p * 2.2;
+        victimRotY = APPLICANT_SEATED_YAW + p * 4;
+        victimRotZ = p * 1.8;
+        victimScaleY = THREE.MathUtils.lerp(1, 0.72, p);
+        victimScaleXZ = THREE.MathUtils.lerp(1, 1.25, p);
+      } else if (t < 1.9) {
+        // Victim arcs out of frame, pins continue tumbling
+        const p = clamp01((t - 0.85) / 1.05);
+        ballZ = ballImpactZ - easeOutCubic(p) * 0.5;
+        victimY = 3.85 + easeOutCubic(p) * 4.5 - easeInQuad(p) * 1.5;
+        victimZ = cz - 1.5 - easeInQuad(p) * 3;
+        victimX = cx + 1.2 + easeInQuad(p) * 3.5;
+        victimRotX = -2.2 - p * 3;
+        victimRotY = APPLICANT_SEATED_YAW + 4 + p * 5;
+        victimRotZ = 1.8 + p * 2;
+        const shrink = Math.max(0.05, 1 - p * 0.6);
+        victimScaleY = 0.72 * shrink;
+        victimScaleXZ = 1.25 * shrink;
+      } else if (bowlingGroupRef.current) {
+        bowlingGroupRef.current.visible = false;
+      }
+
+      if (bowlingBallRef.current) {
+        bowlingBallRef.current.position.set(cx, ballY, ballZ);
+        bowlingBallRef.current.rotation.x = -(ballStartZ - ballZ) * 2.2;
+      }
+      if (bowlingGroupRef.current) {
+        bowlingGroupRef.current.position.set(cx, 0, 0);
+      }
+      // Pins scatter on impact at 520ms
+      for (let i = 0; i < BOWLING_PIN_INDICES.length; i++) {
+        const pin = bowlingPinRefs.current[i];
+        if (!pin) continue;
+        const baseGroup = pin.parent;
+        const row = Math.floor((Math.sqrt(1 + 8 * i) - 1) / 2);
+        const col = i - (row * (row + 1)) / 2;
+        const baseX = cx + (col - row / 2) * 0.35;
+        const baseZ = cz - row * 0.35;
+        if (t < 0.52) {
+          pin.rotation.set(0, 0, 0);
+          pin.position.set(0, 0, 0);
+          if (baseGroup) baseGroup.position.set(baseX, 0.05, baseZ);
+        } else {
+          const p = clamp01((t - 0.52) / 1.38);
+          const scatter = easeOutCubic(p);
+          const dirX = ((i * 37) % 11) - 5;
+          const dirZ = ((i * 53) % 7) - 3;
+          const flyY = Math.sin(scatter * Math.PI) * (1.2 + (i % 3) * 0.4);
+          if (baseGroup) baseGroup.position.set(baseX + dirX * scatter * 0.55, 0.05 + flyY, baseZ + dirZ * scatter * 0.5 - scatter * 1.2);
+          pin.rotation.set(scatter * (4 + (i % 4)), scatter * 3, scatter * (2 + (i % 3)));
+        }
+      }
+
+      if (victim) {
+        victim.visible = !hasSeatedApplicant && t < 1.9;
+        victim.position.set(victimX, victimY, victimZ);
+        victim.rotation.set(victimRotX, victimRotY, victimRotZ);
+        victim.scale.set(victimScaleXZ, victimScaleY, victimScaleXZ);
+      }
+      // Impact burst particles: paper + stars exploding from victim position
+      if (impactParticlesRef.current && t > 0.52 && t < 1.4) {
+        impactParticlesRef.current.visible = true;
+        const dummy = new THREE.Object3D();
+        const burstP = clamp01((t - 0.52) / 0.88);
+        for (let i = 0; i < impactParticleCount; i++) {
+          const ang = (i / impactParticleCount) * Math.PI * 2;
+          const speed = 0.8 + (i % 5) * 0.4;
+          const dist = easeOutCubic(burstP) * speed * 2.2;
+          const yOff = Math.sin(burstP * Math.PI) * (1 + (i % 4) * 0.3) - burstP * burstP * 2;
+          dummy.position.set(
+            cx + Math.cos(ang) * dist,
+            0.8 + yOff,
+            cz + Math.sin(ang) * dist * 0.7
+          );
+          dummy.rotation.set(burstP * 8 + i, burstP * 6, i);
+          dummy.scale.setScalar(Math.max(0.01, 1 - burstP * 0.7));
+          dummy.updateMatrix();
+          impactParticlesRef.current.setMatrixAt(i, dummy.matrix);
+        }
+        impactParticlesRef.current.instanceMatrix.needsUpdate = true;
+      } else if (impactParticlesRef.current) {
+        impactParticlesRef.current.visible = false;
+      }
+      return;
     }
   });
 
@@ -876,7 +1296,69 @@ function RejectContraptionsRig({
         ))}
       </group>
 
-      {/* Choreographed Victim Character (Giant Fist wind-up, CV Crush pancake, Crane Hook, Tornado) */}
+      {/* 7. REJECTED_UFO_ABDUCT: Saucer + Tractor Beam + Pulse Ring */}
+      <group ref={ufoGroupRef} visible={false}>
+        {/* Saucer Hull */}
+        <mesh position={[0, 0, 0]} geometry={RIG_GEO.ufoHull} material={RIG_MAT.ufoHull} />
+        {/* Dome */}
+        <mesh position={[0, 0.3, 0]} geometry={RIG_GEO.ufoDome} material={RIG_MAT.ufoDome} />
+        {/* Glowing Ring around saucer */}
+        <mesh
+          ref={ufoGlowRef}
+          position={[0, -0.05, 0]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          geometry={RIG_GEO.ufoGlowRing}
+          material={RIG_MAT.ufoGlowRing}
+        />
+        {/* Pulse Ring (expands on beam down) */}
+        <mesh
+          ref={ufoPulseRef}
+          position={[0, 0.05, 0]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          geometry={RIG_GEO.ufoPulseRing}
+          material={RIG_MAT.ufoPulse}
+        />
+        {/* Tractor Beam */}
+        <group ref={ufoBeamRef}>
+          <mesh position={[0, -2.1, 0]} geometry={RIG_GEO.ufoBeam} material={RIG_MAT.ufoBeam} />
+          <mesh position={[0, -2.1, 0]} geometry={RIG_GEO.ufoBeamCore} material={RIG_MAT.ufoBeamCore} />
+        </group>
+      </group>
+
+      {/* 8. REJECTED_BOWLING_STRIKE: Bowling Ball + 10 Pin Rack */}
+      <group ref={bowlingGroupRef} visible={false}>
+        {/* Ball */}
+        <mesh ref={bowlingBallRef} geometry={RIG_GEO.bowlingBall} material={RIG_MAT.bowlingBall} />
+        {/* 10 Pins in triangular rack formation */}
+        {BOWLING_PIN_INDICES.map((idx) => {
+          const row = Math.floor((Math.sqrt(1 + 8 * idx) - 1) / 2);
+          const col = idx - (row * (row + 1)) / 2;
+          const rowOffset = -row * 0.35;
+          const colOffset = (col - row / 2) * 0.35;
+          return (
+            <group key={idx} position={[colOffset, 0.3, rowOffset]}>
+              <group
+                ref={(el) => {
+                  bowlingPinRefs.current[idx] = el;
+                }}
+              >
+                <mesh position={[0, 0.3, 0]} geometry={RIG_GEO.bowlingPin} material={RIG_MAT.bowlingPinBody} />
+                <mesh position={[0, 0.48, 0]} geometry={RIG_GEO.pinStripe} material={RIG_MAT.bowlingPinStripe} />
+              </group>
+            </group>
+          );
+        })}
+      </group>
+
+      {/* Pooled Impact Particles (CV papers, dust, stars for all rejects + HIRED/ORDAL) */}
+      <instancedMesh
+        ref={impactParticlesRef}
+        args={[boxGeo(0.15, 0.02, 0.1), stdMat('#fefce8', { roughness: 0.7 }), impactParticleCount]}
+        frustumCulled={false}
+        visible={false}
+      />
+
+      {/* Choreographed Victim Character (Giant Fist wind-up, CV Crush pancake, Crane Hook, Tornado, UFO, Bowling) */}
       <group ref={victimGroupRef} visible={false}>
         {victimActor && (
           <BlockyCharacter
@@ -914,4 +1396,50 @@ export function PhysicsEffectsLayer({
       ))}
     </group>
   );
+}
+
+// HIRED / ORDAL confetti burst (pooled instanced mesh, 35 max, zero setState in useFrame)
+function HiredConfettiBurst({ fxId }: { fxId: string }) {
+  const meshRef = useRef<THREE.InstancedMesh>(null);
+  const startRef = useRef(0);
+  const count = 35;
+  const dummy = useMemo(() => new THREE.Object3D(), []);
+  useEffect(() => {
+    startRef.current = Date.now();
+  }, [fxId]);
+  useFrame(() => {
+    if (!meshRef.current) return;
+    const elapsed = (Date.now() - startRef.current) / 1000;
+    if (elapsed > 2.2) {
+      meshRef.current.visible = false;
+      return;
+    }
+    meshRef.current.visible = true;
+    const cx = APPLICANT_CHAIR_POS[0];
+    const cz = APPLICANT_CHAIR_POS[2];
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2 + i * 0.7;
+      const rad = 0.3 + (elapsed * (1.5 + (i % 5) * 0.4));
+      const y = 1.2 + Math.sin(elapsed * 2 + i) * 0.8 - elapsed * elapsed * 0.6;
+      dummy.position.set(cx + Math.cos(ang) * rad * 0.6, Math.max(0.1, y), cz + Math.sin(ang) * rad * 0.4);
+      dummy.rotation.set(elapsed * 6 + i, elapsed * 8, i);
+      dummy.scale.setScalar(Math.max(0.01, 1 - elapsed * 0.3));
+      dummy.updateMatrix();
+      meshRef.current.setMatrixAt(i, dummy.matrix);
+    }
+    meshRef.current.instanceMatrix.needsUpdate = true;
+  });
+  return (
+    <instancedMesh
+      ref={meshRef}
+      args={[boxGeo(0.12, 0.02, 0.08), stdMat('#facc15', { roughness: 0.4, metalness: 0.3 }), count]}
+      frustumCulled={false}
+      visible={false}
+    />
+  );
+}
+
+export function HiredCelebrationLayer({ fxEvent }: { fxEvent: StageFxEvent | null }) {
+  if (!fxEvent || (fxEvent.type !== 'hired' && fxEvent.type !== 'ordal')) return null;
+  return <HiredConfettiBurst fxId={fxEvent.id} />;
 }

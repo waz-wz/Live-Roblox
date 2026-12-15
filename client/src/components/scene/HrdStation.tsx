@@ -8,6 +8,7 @@ import { boxGeo, cylGeo, planeGeo, stdMat } from '../../lib/sharedResources';
 import { createSignTexture, type FaceMood } from '../../lib/textures';
 import { useGameStore } from '../../store/gameStore';
 import { useActiveSpeaker } from './CameraRig';
+import type { StageFxType } from '../../types/game';
 import {
   HRD_BACK_TO_DESK_PATH,
   HRD_BALCONY_CHILL_YAW,
@@ -21,11 +22,15 @@ import {
   type Vec3,
 } from '../../scene/layoutConstants';
 
+const HRD_GESTURE_DURATION = 0.6;
+
 interface HrdStationProps {
   hrdPatience: number;
   ordalActive: boolean;
   hrdRageActive: boolean;
   buttonPressTick: number;
+  fxType: StageFxType | null;
+  fxId: string | null;
 }
 
 const M = {
@@ -209,6 +214,8 @@ export function HrdStation({
   ordalActive,
   hrdRageActive,
   buttonPressTick,
+  fxType,
+  fxId,
 }: HrdStationProps) {
   const buttonCapRef = useRef<THREE.Mesh>(null);
   const hrdMoverRef = useRef<THREE.Group>(null);
@@ -219,6 +226,8 @@ export function HrdStation({
   const smokeCubeRefs = useRef<(THREE.Mesh | null)[]>([]);
   const hrdYawRef = useRef(0);
   const buttonBounceRef = useRef(0);
+  const lastFxIdRef = useRef<string | null>(null);
+  const gestureStartRef = useRef(0);
   const speaker = useActiveSpeaker();
   const hrdBreakVisual = useGameStore((s) => s.hrdBreakVisual);
   const activeChaosType = useGameStore(
@@ -234,6 +243,22 @@ export function HrdStation({
       buttonBounceRef.current = 1;
     }
   }, [buttonPressTick]);
+
+  useEffect(() => {
+    if (!fxId || fxId === lastFxIdRef.current) return;
+    lastFxIdRef.current = fxId;
+    const isReject =
+      fxType === 'rejected_trapdoor' ||
+      fxType === 'rejected_eject' ||
+      fxType === 'rejected_giant_fist' ||
+      fxType === 'rejected_cv_crush' ||
+      fxType === 'rejected_crane_hook' ||
+      fxType === 'rejected_tornado_spin' ||
+      fxType === 'rejected_ufo_abduct' ||
+      fxType === 'rejected_bowling_strike';
+    const isCelebrate = fxType === 'hired' || fxType === 'ordal';
+    if (isReject || isCelebrate) gestureStartRef.current = performance.now();
+  }, [fxType, fxId]);
 
   const deskSignTex = useMemo(
     () =>
@@ -424,6 +449,27 @@ export function HrdStation({
       hrdYawRef.current +=
         shortestAngleDelta(hrdYawRef.current, targetYaw) * Math.min(1, dt * 11);
       mover.rotation.y = hrdYawRef.current;
+
+      // HRD head gesture on reject (shake X) / hired-ordal (nod Z) — ref mutation only, no setState
+      const elapsedMs = performance.now() - gestureStartRef.current;
+      const gp = Math.min(elapsedMs / (HRD_GESTURE_DURATION * 1000), 1);
+      const wave = Math.sin(gp * Math.PI * 6);
+      if (gp > 0 && gp < 1) {
+        const shake =
+          fxType === 'rejected_trapdoor' ||
+          fxType === 'rejected_eject' ||
+          fxType === 'rejected_giant_fist' ||
+          fxType === 'rejected_cv_crush' ||
+          fxType === 'rejected_crane_hook' ||
+          fxType === 'rejected_tornado_spin' ||
+          fxType === 'rejected_ufo_abduct' ||
+          fxType === 'rejected_bowling_strike';
+        mover.rotation.z = shake ? 0 : wave * 0.14;
+        mover.rotation.x = shake ? wave * 0.22 : 0;
+      } else if (gp >= 1) {
+        mover.rotation.z = THREE.MathUtils.lerp(mover.rotation.z ?? 0, 0, dt * 10);
+        mover.rotation.x = THREE.MathUtils.lerp(mover.rotation.x ?? 0, 0, dt * 10);
+      }
     }
 
     // 4 Reusable Balcony White Smoke Cubes (only visible during CHILL_AT_BALCONY when enabled)

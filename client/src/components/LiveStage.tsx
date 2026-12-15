@@ -46,6 +46,7 @@ import {
 } from './scene/OfficeRoamingController';
 import {
   PhysicsEffectsLayer,
+  HiredCelebrationLayer,
   type LaunchedActor,
 } from './scene/PhysicsEffectsLayer';
 import { TrapdoorAndChair } from './scene/TrapdoorAndChair';
@@ -459,6 +460,31 @@ function ScbdOfficeScene() {
         break;
       }
 
+      case 'rejected_ufo_abduct': {
+        hideCurrentSeatedDuringTest();
+        setActiveRejectFx(lastFxEvent);
+        void playSfx('ufo_warble', audioOn);
+        setButtonPressTick((n) => n + 1);
+        const fxId = lastFxEvent.id;
+        scheduleTurnFxTimer(() => {
+          setShakeSignal({ id: `${fxId}-beam`, intensity: 0.12 });
+        }, 220);
+        break;
+      }
+
+      case 'rejected_bowling_strike': {
+        hideCurrentSeatedDuringTest();
+        setActiveRejectFx(lastFxEvent);
+        void playSfx('bowling_roll', audioOn);
+        setButtonPressTick((n) => n + 1);
+        const fxId = lastFxEvent.id;
+        scheduleTurnFxTimer(() => {
+          void playSfx('bowling_crash', audioOn);
+          setShakeSignal({ id: `${fxId}-strike`, intensity: 0.4 });
+        }, 520);
+        break;
+      }
+
       case 'hired':
       case 'magang_unpaid': {
         void playSfx('stamp_hired', audioOn);
@@ -807,6 +833,8 @@ function ScbdOfficeScene() {
           commissioner={commissioner}
           walkingActorIds={walkingActorIds}
           roamingActorIds={roamingActorIds}
+          fxType={lastFxEvent?.type ?? null}
+          fxId={lastFxEvent?.id ?? null}
         />
 
         <OfficeRoamingController
@@ -824,6 +852,8 @@ function ScbdOfficeScene() {
           ordalActive={showOrdalGold}
           hrdRageActive={hrdRageActive}
           buttonPressTick={buttonPressTick}
+          fxType={lastFxEvent?.type ?? null}
+          fxId={lastFxEvent?.id ?? null}
         />
 
         <TrapdoorAndChair
@@ -869,6 +899,7 @@ function ScbdOfficeScene() {
               rejectHiddenApplicantId !== currentApplicant.id
           )}
         />
+        <HiredCelebrationLayer fxEvent={lastFxEvent} />
       </Physics>
     </>
   );
