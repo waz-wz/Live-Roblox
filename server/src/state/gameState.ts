@@ -208,6 +208,10 @@ const state: ServerGameState = {
   kindHrdBuffRemaining: 0,
   followerCount: 0,
   followerNpcs: [],
+  spillQueued: false,
+  pendingSpillCount: 0,
+  pendingSpillSender: null,
+  activeSpill: null,
   cubicleEmployees: Array.from({ length: CUBICLE_SLOTS }, () => null),
   internEmployees: Array.from({ length: INTERN_SLOTS }, () => null),
   commissioner: null,
@@ -621,6 +625,14 @@ const REJECT_FX_META: Record<
   REJECTED_TORNADO_SPIN: {
     fxType: 'rejected_tornado_spin',
     logSuffix: 'diputar Tornado SCBD keluar gedung!',
+  },
+  REJECTED_UFO_ABDUCT: {
+    fxType: 'rejected_ufo_abduct',
+    logSuffix: 'ditarik UFO keluar orbit SCBD!',
+  },
+  REJECTED_BOWLING_STRIKE: {
+    fxType: 'rejected_bowling_strike',
+    logSuffix: 'ditendang Bowling Strike keluar SCBD!',
   },
 };
 

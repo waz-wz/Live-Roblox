@@ -3,6 +3,7 @@ import { playSfx, unlockAudioEngine } from '../audio/sfxEngine';
 import { WALK_IN_MS } from '../scene/walkPaths';
 import type {
   ActiveChaosPublicState,
+  ActiveSpillPublicState,
   ActiveTurnPublicState,
   ApplicantItem,
   ChaosEventType,
@@ -101,6 +102,13 @@ interface GameStoreState {
   connectorStatus: ConnectorStatusState;
   panelVisible: boolean;
 
+  /** Spill Aib / Breaking News state */
+  spillQueued: boolean;
+  pendingSpillCount: number;
+  pendingSpillSender: string | null;
+  activeSpill: ActiveSpillPublicState | null;
+  setSpillQueued: (payload: { spillQueued: boolean; pendingSpillCount: number; pendingSpillSender: string | null; activeSpill: ActiveSpillPublicState | null }) => void;
+
   syncFromServer: (payload: ServerGameState) => void;
   beginApplicantWalkIn: (applicant: ApplicantItem) => void;
   setDialogueBanner: (banner: DialogueBannerState | null) => void;
@@ -161,6 +169,11 @@ export const useGameStore = create<GameStoreState>((set) => ({
     message: 'Mode Simulator lokal aktif.',
   },
   panelVisible: true,
+
+  spillQueued: false,
+  pendingSpillCount: 0,
+  pendingSpillSender: null,
+  activeSpill: null,
 
   syncFromServer: (payload) =>
     set((prev) => {
@@ -223,6 +236,10 @@ export const useGameStore = create<GameStoreState>((set) => ({
         lastEventLog: payload.lastEventLog,
         eventLogs: payload.eventLogs,
         lastFxEvent: payload.lastFxEvent ?? null,
+        spillQueued: Boolean(payload.spillQueued),
+        pendingSpillCount: payload.pendingSpillCount ?? 0,
+        pendingSpillSender: payload.pendingSpillSender ?? null,
+        activeSpill: payload.activeSpill ? { ...payload.activeSpill } : null,
       };
     }),
 
@@ -351,4 +368,12 @@ export const useGameStore = create<GameStoreState>((set) => ({
   setInputMode: (mode) => set({ inputMode: mode }),
   togglePanel: () => set((state) => ({ panelVisible: !state.panelVisible })),
   setPanelVisible: (visible) => set({ panelVisible: visible }),
+
+  setSpillQueued: (payload) =>
+    set({
+      spillQueued: payload.spillQueued,
+      pendingSpillCount: payload.pendingSpillCount,
+      pendingSpillSender: payload.pendingSpillSender,
+      activeSpill: payload.activeSpill ? { ...payload.activeSpill } : null,
+    }),
 }));

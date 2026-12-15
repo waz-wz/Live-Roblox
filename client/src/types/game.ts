@@ -70,6 +70,8 @@ export type StageFxType =
   | 'rejected_cv_crush'
   | 'rejected_crane_hook'
   | 'rejected_tornado_spin'
+  | 'rejected_ufo_abduct'
+  | 'rejected_bowling_strike'
   | 'hired'
   | 'magang_unpaid'
   | 'ordal'
@@ -95,6 +97,38 @@ export interface ChaosPlayPayload {
   type: ChaosEventType;
   durationMs: number;
   likeTargetSnapshot: number;
+}
+
+export interface ActiveSpillPublicState {
+  spillId: string;
+  senderUsername: string;
+  victimUsername: string;
+  isKarmaSelfEject: boolean;
+  aibHeadline: string;
+  hrdText: string;
+  victimActor: EjectedActorSnapshot;
+  startedAt: number;
+}
+
+export interface SpillQueuedPayload {
+  id: string;
+  senderUsername: string;
+  timestamp: number;
+}
+
+export interface SpillPlayPayload {
+  spillId: string;
+  senderUsername: string;
+  victimUsername: string;
+  isKarmaSelfEject: boolean;
+  aibHeadline: string;
+  hrdText: string;
+  hrdAudioBase64: string | null;
+  victimActor: EjectedActorSnapshot;
+}
+
+export interface SpillAckPayload {
+  spillId: string;
 }
 
 export interface FollowerNpcSlot {
@@ -291,6 +325,10 @@ export interface ServerGameState {
   pendingChaosEvent?: ChaosEventType | null;
   chaosQueued?: boolean;
   activeChaos?: ActiveChaosPublicState | null;
+  spillQueued?: boolean;
+  pendingSpillCount?: number;
+  pendingSpillSender?: string | null;
+  activeSpill?: ActiveSpillPublicState | null;
   kindHrdBuffRemaining?: number;
   followerCount?: number;
   followerNpcs?: FollowerNpcSlot[];

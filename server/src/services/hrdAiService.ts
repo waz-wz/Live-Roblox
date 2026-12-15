@@ -733,31 +733,23 @@ function rejectReplyForOutcome(outcome: RejectOutcomeType, jobTitleHint?: string
         hrd_reply:
           'Jawaban kamu muter-muter gak jelas, sekalian aja saya putar pakai angin tornado keluar gedung!',
       };
-case 'REJECTED_UFO_ABDUCT':
+    case 'REJECTED_UFO_ABDUCT':
       return {
-        outcome,
-        hrdReply: `Dikira ini film alien? Kamu terlalu halu masuk SCBD, kait UFO tarik dia keluar orbit!`,
+        job_title: jobTitleHint || 'Dikaburkan UFO',
+        hrd_reply:
+          'Lo kira ini film alien? Halu lo ketinggian buat SCBD, UFO tarik keluar orbit!',
       };
     case 'REJECTED_BOWLING_STRIKE':
       return {
-        outcome,
-        hrdReply: `Komentar ${safeSnippet} gak ngerti aturan SCBD? Biar bowling strike kantor menendang kamu pulang!`,
+        job_title: jobTitleHint || 'Dilempar Bowling',
+        hrd_reply:
+          'Komentar lo gak ngerti aturan SCBD? Bowling strike kantor tendang lo pulang!',
       };
     case 'REJECTED_EJECT':
       return {
         job_title: jobTitleHint || 'Pemimpi Gaji Halu',
         hrd_reply:
           'Ekspektasi setinggi langit tapi skill nol besar! Kursi pelontar siap kirim kamu keluar atap SCBD!',
-      };
-case 'REJECTED_UFO_ABDUCT':
-      return {
-        outcome,
-        hrdReply: `Dikira ini film alien? Kamu terlalu halu masuk SCBD, kait UFO tarik dia keluar orbit!`,
-      };
-    case 'REJECTED_BOWLING_STRIKE':
-      return {
-        outcome,
-        hrdReply: `Komentar ${safeSnippet} gak ngerti aturan SCBD? Biar bowling strike kantor menendang kamu pulang!`,
       };
     case 'REJECTED_TRAPDOOR':
     default:

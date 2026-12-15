@@ -31,6 +31,9 @@ import type {
   ServerGameState,
   TurnOutcomeType,
   TurnPlayPayload,
+  SpillQueuedPayload,
+  SpillPlayPayload,
+  ActiveSpillPublicState,
 } from '../types/game';
 
 export const SERVER_URL = import.meta.env.VITE_SERVER_URL || 'http://localhost:3001';
@@ -152,6 +155,13 @@ export function emitSimGift(
 
 export function emitSimOutcome(outcome: OutcomeType, username?: string): void {
   socket.emit('sim:outcome', { outcome, username });
+}
+
+export function emitTestSpillAib(username?: string): void {
+  socket.emit('sim:gift', {
+    username: username || 'cepu_scbd',
+    giftName: 'TikTok',
+  });
 }
 
 export function emitHrdRage(): void {
@@ -402,6 +412,8 @@ function resolveFullOutcomeDurationMs(outcome: TurnOutcomeType): number {
     case 'REJECTED_CV_CRUSH':
     case 'REJECTED_CRANE_HOOK':
     case 'REJECTED_TORNADO_SPIN':
+    case 'REJECTED_UFO_ABDUCT':
+    case 'REJECTED_BOWLING_STRIKE':
     default:
       // Menunggu animasi jebakan penuh (~1.65s) + penutupan daun trapdoor / pemulihan kursi (~0.35s) utuh!
       return 2050;
@@ -944,6 +956,32 @@ export function useGameSocket(): void {
         });
       }
     };
+    const onSpillQueued = (payload: SpillQueuedPayload) => {
+      useGameStore.getState().setSpillQueued({
+        spillQueued: true,
+        pendingSpillCount: useGameStore.getState().pendingSpillCount + 1,
+        pendingSpillSender: payload.senderUsername,
+        activeSpill: useGameStore.getState().activeSpill,
+      });
+    };
+    const onSpillPlay = (payload: SpillPlayPayload) => {
+      const activeSpill: ActiveSpillPublicState = {
+        spillId: payload.spillId,
+        senderUsername: payload.senderUsername,
+        victimUsername: payload.victimUsername,
+        isKarmaSelfEject: payload.isKarmaSelfEject,
+        aibHeadline: payload.aibHeadline,
+        hrdText: payload.hrdText,
+        victimActor: payload.victimActor,
+        startedAt: Date.now(),
+      };
+      useGameStore.getState().setSpillQueued({
+        spillQueued: false,
+        pendingSpillCount: Math.max(0, useGameStore.getState().pendingSpillCount - 1),
+        pendingSpillSender: null,
+        activeSpill,
+      });
+    };
     const onFollowNew = (payload: FollowNotificationPayload) => {
       useGameStore.getState().enqueueFollowEvent(payload);
     };
@@ -959,6 +997,8 @@ export function useGameSocket(): void {
     socket.on('chaos:play', onChaosPlay);
     socket.on('chaos:abort', onChaosAbort);
     socket.on('follow:new', onFollowNew);
+    socket.on('spill:queued', onSpillQueued);
+    socket.on('spill:play', onSpillPlay);
 
     return () => {
       socket.off('connect', onConnect);
@@ -972,6 +1012,8 @@ export function useGameSocket(): void {
       socket.off('chaos:play', onChaosPlay);
       socket.off('chaos:abort', onChaosAbort);
       socket.off('follow:new', onFollowNew);
+      socket.off('spill:queued', onSpillQueued);
+      socket.off('spill:play', onSpillPlay);
     };
   }, [setSocketConnected, syncFromServer]);
 }

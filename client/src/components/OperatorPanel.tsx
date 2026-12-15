@@ -40,6 +40,7 @@ import {
   emitSimLike,
   emitSimOutcome,
   emitTestHrdBreak,
+  emitTestSpillAib,
   emitTriggerChaos,
   fetchLlmConfig,
   requestAndPlayHrdVoiceTest,
@@ -106,6 +107,8 @@ const REJECT_TEST_BUTTONS: Array<{
   { outcome: 'REJECTED_CV_CRUSH', label: 'REJECTED_CV_CRUSH', subtitle: '4. Stempel DITOLAK' },
   { outcome: 'REJECTED_CRANE_HOOK', label: 'REJECTED_CRANE_HOOK', subtitle: '5. Capit Crane' },
   { outcome: 'REJECTED_TORNADO_SPIN', label: 'REJECTED_TORNADO_SPIN', subtitle: '6. Tornado Gasing' },
+  { outcome: 'REJECTED_UFO_ABDUCT', label: 'REJECTED_UFO_ABDUCT', subtitle: '7. UFO Abduksi' },
+  { outcome: 'REJECTED_BOWLING_STRIKE', label: 'REJECTED_BOWLING_STRIKE', subtitle: '8. Bowling Strike' },
 ];
 
 function llmProviderBadge(mode?: LlmProviderMode): {
@@ -752,7 +755,7 @@ export function OperatorPanel() {
           )}
         </section>
 
-        {/* Engagement (Like & Follow) — Gacha Chaos 1000 Like + Auto Anak Baru SCBD */}
+        {/* Engagement (Like & Follow) — LIKE CHALLENGE 1.000 Like + Auto Anak Baru SCBD */}
         <section className="rounded-lg border border-pink-500/30 bg-zinc-900/65 p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
             <h2 className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-pink-200 uppercase">
@@ -779,7 +782,7 @@ export function OperatorPanel() {
                   ? '⚡ CHAOS SIAP MELEDAK!'
                   : isChaosRunning
                     ? `🎉 CHAOS AKTIF: ${(chaosVisual ?? activeChaos)?.type}`
-                    : '❤️ Progress Gacha Chaos'}
+                    : '❤️ Progress LIKE CHALLENGE'}
               </span>
               <span className="font-mono font-bold text-zinc-100">
                 {likeProgress} / {likeTarget}
@@ -934,6 +937,35 @@ export function OperatorPanel() {
             >
               <Sparkles className="h-3.5 w-3.5 shrink-0 text-amber-400" />
               MAGANG_UNPAID
+            </button>
+            <button
+              type="button"
+              disabled={isStageBusy}
+              onClick={() => emitSimOutcome('REJECTED_UFO_ABDUCT', username.trim() || undefined)}
+              className="flex items-center gap-1.5 rounded-md border border-violet-500/50 bg-violet-500/15 px-2.5 py-2 text-left text-[11px] font-bold text-violet-200 transition hover:bg-violet-500/25 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              🛸 Tes Reject UFO
+            </button>
+            <button
+              type="button"
+              disabled={isStageBusy}
+              onClick={() => emitSimOutcome('REJECTED_BOWLING_STRIKE', username.trim() || undefined)}
+              className="flex items-center gap-1.5 rounded-md border border-cyan-500/50 bg-cyan-500/15 px-2.5 py-2 text-left text-[11px] font-bold text-cyan-200 transition hover:bg-cyan-500/25 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              🎳 Tes Reject Bowling
+            </button>
+            <button
+              type="button"
+              disabled={isStageBusy}
+              onClick={() => {
+                const senderBases = ['cepu_scbd', 'lambe_kantor', 'mata_mata_hrd', 'gergaji_scbd'];
+                const pick = senderBases[Math.floor(Math.random() * senderBases.length)];
+                const randomSender = `${pick}_${Math.floor(10 + Math.random() * 899)}`;
+                emitTestSpillAib(randomSender);
+              }}
+              className="col-span-2 flex items-center justify-center gap-1.5 rounded-md border border-orange-500/50 bg-orange-500/15 px-2.5 py-2 text-[11px] font-bold text-orange-200 transition hover:bg-orange-500/25 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              🚨 Tes Spill Aib
             </button>
             <button
               type="button"
@@ -1101,7 +1133,7 @@ export function OperatorPanel() {
               </div>
             ) : isChaosRunning ? (
               <div className="mt-1 rounded bg-fuchsia-500/15 px-2 py-1 text-[11px] text-fuchsia-200">
-                🎉 Event Gacha Chaos ({(chaosVisual ?? activeChaos)?.type}) sedang berlangsung — pelamar berikutnya ditahan aman sampai selesai.
+                🎉 Event LIKE CHALLENGE ({(chaosVisual ?? activeChaos)?.type}) sedang berlangsung — pelamar berikutnya ditahan aman sampai selesai.
               </div>
             ) : isHrdOnBreak ? (
               <div className="mt-1 rounded bg-amber-500/10 px-2 py-1 text-[11px] text-amber-200">

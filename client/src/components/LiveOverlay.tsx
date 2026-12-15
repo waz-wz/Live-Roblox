@@ -77,6 +77,24 @@ function getStampForFx(fxType: StageFxType): StampConfig | null {
         bgClass: 'bg-rose-950/90',
         textClass: 'text-rose-300',
       };
+    case 'rejected_ufo_abduct':
+      return {
+        id: '',
+        label: 'GAGAL ATS',
+        sublabel: 'DITARIK UFO KELUAR ORBIT!',
+        borderClass: 'border-rose-500',
+        bgClass: 'bg-rose-950/90',
+        textClass: 'text-rose-300',
+      };
+    case 'rejected_bowling_strike':
+      return {
+        id: '',
+        label: 'GAGAL ATS',
+        sublabel: 'STRIKE KELUAR SCBD!',
+        borderClass: 'border-rose-500',
+        bgClass: 'bg-rose-950/90',
+        textClass: 'text-rose-300',
+      };
     case 'magang_unpaid':
       return {
         id: '',
@@ -288,13 +306,30 @@ export function LiveOverlay() {
   const kindHrdBuffRemaining = useGameStore((s) => s.kindHrdBuffRemaining);
   const lanyardQueueLength = useGameStore((s) => s.lanyardQueue.length);
   const shiftLanyardQueue = useGameStore((s) => s.shiftLanyardQueue);
+  const spillQueued = useGameStore((s) => s.spillQueued);
+  const pendingSpillCount = useGameStore((s) => s.pendingSpillCount);
+  const pendingSpillSender = useGameStore((s) => s.pendingSpillSender);
+  const activeSpill = useGameStore((s) => s.activeSpill);
 
   const [activeStamp, setActiveStamp] = useState<StampConfig | null>(null);
   const [activeLanyard, setActiveLanyard] = useState<LanyardToastItem | null>(null);
+  const [spillToastVisible, setSpillToastVisible] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const lastFxIdRef = useRef<string | null>(null);
   const stampTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lanyardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const spillToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!spillQueued || spillToastTimerRef.current) {
+      return;
+    }
+    setSpillToastVisible(true);
+    spillToastTimerRef.current = setTimeout(() => {
+      spillToastTimerRef.current = null;
+      setSpillToastVisible(false);
+    }, 3500);
+  }, [spillQueued]);
 
   const isBreakMode = Boolean(hrdBreak?.active || hrdBreakVisual);
 
@@ -365,6 +400,7 @@ export function LiveOverlay() {
     return () => {
       if (stampTimerRef.current) clearTimeout(stampTimerRef.current);
       if (lanyardTimerRef.current) clearTimeout(lanyardTimerRef.current);
+      if (spillToastTimerRef.current) clearTimeout(spillToastTimerRef.current);
     };
   }, []);
 
@@ -432,26 +468,26 @@ export function LiveOverlay() {
     <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between overflow-hidden select-none">
       {/* TOP HEADER AREA: rapat di tepi paling atas layar agar Pigura Komisaris & wajah Bu HRD terlihat utuh */}
       <div className="absolute inset-x-0 top-2 flex flex-col gap-1 px-2.5">
-        {/* Baris 1: Instruksi Ajakan Komen Bebas (Besar, Kontras Tinggi, Glow Tipis) */}
-        <div className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-sky-400/80 bg-slate-950/90 px-2 py-0.5 text-center shadow-[0_0_14px_rgba(56,189,248,0.35)] backdrop-blur-md">
-          <span className="shrink-0 rounded bg-amber-400 px-1.5 py-0.5 text-[10.5px] leading-none font-black tracking-tight text-zinc-950 shadow-xs">
+        {/* Baris 1: Instruksi Ajakan Komen Bebas (Besar, Kontras Tinggi, Glow Tipis) +18% */}
+        <div className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-sky-400/80 bg-slate-950/90 px-2.5 py-0.5 text-center shadow-[0_0_14px_rgba(56,189,248,0.35)] backdrop-blur-md">
+          <span className="shrink-0 rounded bg-amber-400 px-2 py-1 text-[12.5px] leading-none font-black tracking-tight text-zinc-950 shadow-xs">
             KOMEN BEBAS:
           </span>
-          <span className="text-[11.5px] leading-none font-extrabold tracking-tight text-white">
+          <span className="text-[13.5px] leading-none font-extrabold tracking-tight text-white">
             Tulis Posisi &amp; Gaji Impianmu!
           </span>
         </div>
 
-        {/* Baris 2: Status HRD & Antrean */}
-        <div className="flex w-full items-center gap-2 rounded-lg border border-white/20 bg-slate-950/90 px-2.5 py-1 shadow-md backdrop-blur-md">
+        {/* Baris 2: Status HRD & Antrean +18% */}
+        <div className="flex w-full items-center gap-2 rounded-lg border border-white/20 bg-slate-950/90 px-3 py-1.5 shadow-md backdrop-blur-md">
           <span
-            className={`shrink-0 text-[10.5px] leading-none font-black tracking-tight uppercase ${
+            className={`shrink-0 text-[12.5px] leading-none font-black tracking-tight uppercase ${
               isDanger ? 'text-rose-400' : 'text-zinc-100'
             }`}
           >
             Kesabaran HRD
           </span>
-          <div className="h-3 min-w-0 flex-1 overflow-hidden rounded-full bg-zinc-900/95 ring-1 ring-white/20 shadow-[inset_0_1px_4px_rgba(0,0,0,0.85)]">
+          <div className="h-3.5 min-w-0 flex-1 overflow-hidden rounded-full bg-zinc-900/95 ring-1 ring-white/20 shadow-[inset_0_1px_4px_rgba(0,0,0,0.85)]">
             <div
               className={`h-full rounded-full transition-all duration-300 shadow-[inset_0_1px_2px_rgba(255,255,255,0.55)] ${
                 isDanger
@@ -463,34 +499,34 @@ export function LiveOverlay() {
               style={{ width: `${patience}%` }}
             />
           </div>
-          <span className="shrink-0 font-mono text-[11.5px] leading-none font-black text-white">
+          <span className="shrink-0 font-mono text-[13.5px] leading-none font-black text-white">
             {patience}%
           </span>
-          <span className="shrink-0 rounded-md border border-sky-400/60 bg-sky-500/25 px-1.5 py-0.5 font-mono text-[10.5px] leading-none font-black text-sky-100 uppercase">
+          <span className="shrink-0 rounded-md border border-sky-400/60 bg-sky-500/25 px-2 py-1 font-mono text-[12.5px] leading-none font-black text-sky-100 uppercase">
             ANTRE: <span className="text-white">{queueLength}</span>
           </span>
         </div>
 
-        {/* Baris 3: Boss Bar Challenge 1.000 Like — GACHA CHAOS */}
+        {/* Baris 3: Boss Bar Challenge 1.000 Like — LIKE CHALLENGE +18% */}
         <div
-          className={`flex w-full items-center gap-1.5 rounded-lg border px-2 py-1 shadow-md backdrop-blur-md transition-colors ${
+          className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 shadow-md backdrop-blur-md transition-colors ${
             chaosQueued
               ? 'border-yellow-300/90 bg-fuchsia-950/92 shadow-[0_0_14px_rgba(250,204,21,0.45)]'
               : 'border-pink-400/55 bg-slate-950/90'
           }`}
         >
-          <span className="shrink-0 text-[11px] leading-none">❤️</span>
+          <span className="shrink-0 text-[13px] leading-none">❤️</span>
           <span
-            className={`shrink-0 text-[9.5px] leading-none font-black tracking-wide uppercase ${
+            className={`shrink-0 text-[11px] leading-none font-black tracking-wide uppercase ${
               chaosQueued
                 ? 'animate-pulse text-yellow-200'
                 : 'text-pink-200'
             }`}
           >
-            {chaosQueued ? '⚡ CHAOS SIAP MELEDAK!' : 'GACHA CHAOS'}
+            {chaosQueued ? '⚡ LIKE CHALLENGE SIAP MELEDAK!' : 'LIKE CHALLENGE'}
           </span>
           <div
-            className={`h-2.5 min-w-0 flex-1 overflow-hidden rounded-full bg-zinc-900/95 ring-1 ring-pink-300/30 ${
+            className={`h-3 min-w-0 flex-1 overflow-hidden rounded-full bg-zinc-900/95 ring-1 ring-pink-300/30 ${
               isLikeNearFull ? 'animate-like-pulse' : ''
             }`}
           >
@@ -507,6 +543,41 @@ export function LiveOverlay() {
             {clampedLikeProgress} / {safeLikeTarget}
           </span>
         </div>
+
+        {/* Toast Spill Aib Antrian */}
+        {spillToastVisible && pendingSpillSender && (
+          <div className="mt-1.5 flex w-full items-center justify-center rounded-lg border border-orange-400/80 bg-orange-950/92 px-2.5 py-1 shadow-md backdrop-blur-md">
+            <span className="text-center text-[11.5px] leading-tight font-extrabold tracking-tight text-orange-100">
+              🚨 LAPORAN CEPU MASUK DARI @{(pendingSpillSender ?? '').replace(/^@+/, '')} — SIAP BONGKAR AIB!
+            </span>
+          </div>
+        )}
+
+        {/* Kartu Breaking News Spill Aib */}
+        {activeSpill && (
+          <div className="mt-1.5 flex w-full items-center justify-center">
+            <div
+              key={activeSpill.spillId}
+              className="w-full overflow-hidden rounded-lg border-2 border-red-400 bg-zinc-950/94 shadow-[0_8px_24px_rgba(0,0,0,0.85),0_0_16px_rgba(239,68,68,0.45)] backdrop-blur-md"
+            >
+              <div className="flex items-center justify-center bg-red-600 px-2.5 py-1 animate-pulse">
+                <span className="text-center text-[12px] leading-none font-black tracking-wide text-white uppercase">
+                  🚨 BREAKING NEWS: LAMBE SCBD
+                </span>
+              </div>
+              <div className="px-2.5 py-1.5 text-center">
+                <p className="text-[10.5px] leading-tight font-extrabold text-zinc-300">
+                  {activeSpill.isKarmaSelfEject
+                    ? `KARMA CEPU: @${activeSpill.senderUsername}`
+                    : `Cepu: @${activeSpill.senderUsername} • Korban: @${activeSpill.victimUsername}`}
+                </p>
+                <p className="mt-0.5 text-[12px] leading-snug font-black text-white">
+                  {activeSpill.aibHeadline}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Baris 4: 4 Pill Gift PNG Asli TikTok */}
         <div className="grid w-full grid-cols-4 gap-1.5">
