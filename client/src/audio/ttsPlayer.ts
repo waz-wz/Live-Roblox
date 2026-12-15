@@ -170,15 +170,21 @@ async function playBase64ViaWebAudio(
 
       if (role === 'HRD') {
         // Web Audio API Vocal Chain khusus Bu HRD:
-        // Peaking EQ +4.5dB di ~2800Hz (tajam/nyaring seperti ngomel di ruangan kantor)
-        // + DynamicsCompressorNode + makeup gain agar suara padat, keras, dan gak lemes.
+        // High-pass ~95Hz buang dengung bawah -> peaking EQ +2.5dB di 2800Hz Q1.1
+        // (presence/judes lebih menonjol) -> DynamicsCompressor tebal & kon 김용태
+        // -> makeup gain agar suara padat, keras, dan gak lemes.
         try {
           const now = audioCtx.currentTime;
+          const hpFilter = audioCtx.createBiquadFilter();
+          hpFilter.type = 'highpass';
+          hpFilter.frequency.setValueAtTime(95, now);
+          hpFilter.Q.setValueAtTime(0.707, now);
+
           const presenceFilter = audioCtx.createBiquadFilter();
           presenceFilter.type = 'peaking';
           presenceFilter.frequency.setValueAtTime(2800, now);
           presenceFilter.Q.setValueAtTime(1.1, now);
-          presenceFilter.gain.setValueAtTime(4.5, now);
+          presenceFilter.gain.setValueAtTime(2.5, now);
 
           const compressor = audioCtx.createDynamicsCompressor();
           compressor.threshold.setValueAtTime(-20, now);
@@ -190,11 +196,12 @@ async function playBase64ViaWebAudio(
           const makeupGain = audioCtx.createGain();
           makeupGain.gain.setValueAtTime(1.26, now);
 
-          source.connect(presenceFilter);
+          source.connect(hpFilter);
+          hpFilter.connect(presenceFilter);
           presenceFilter.connect(compressor);
           compressor.connect(makeupGain);
           makeupGain.connect(audioCtx.destination);
-          fxNodes.push(presenceFilter, compressor, makeupGain);
+          fxNodes.push(hpFilter, presenceFilter, compressor, makeupGain);
         } catch {
           // Fallback koneksi langsung jika node FX dibatasi browser
           try {

@@ -23,6 +23,7 @@ export interface TtsSynthesisOptions {
   gender?: ApplicantGender;
   seed?: string;
   timeoutMs?: number;
+  mood?: 'angry' | 'sarcastic' | 'neutral' | 'hype';
 }
 
 interface VoiceProsodyConfig {
@@ -62,11 +63,30 @@ function formatSignedPct(pct: number): string {
 export function resolveVoiceProsody(
   role: TtsRole,
   gender: ApplicantGender = 'male',
-  seed = ''
+  seed = '',
+  mood?: 'angry' | 'sarcastic' | 'neutral' | 'hype'
 ): VoiceProsodyConfig {
   const h = hashSeed(seed || `${Date.now()}-${Math.random()}`);
 
   if (role === 'HRD') {
+    // Mood override: preset halus & valid per Prosody.d.ts (rate: "+N%"/"-N%", pitch: "+NHz"/"-NHz")
+    // angry: rate +14% (maks +16%), pitch +5Hz
+    // sarcastic: rate -4%, pitch -3Hz
+    // hype: rate +6%, pitch +2Hz
+    // neutral: rate +0%, pitch +0Hz
+    if (mood) {
+      switch (mood) {
+        case 'angry':
+          return { voice: 'id-ID-GadisNeural', pitch: '+5Hz', rate: '+14%' };
+        case 'sarcastic':
+          return { voice: 'id-ID-GadisNeural', pitch: '-3Hz', rate: '-4%' };
+        case 'hype':
+          return { voice: 'id-ID-GadisNeural', pitch: '+2Hz', rate: '+6%' };
+        case 'neutral':
+        default:
+          return { voice: 'id-ID-GadisNeural', pitch: '+0Hz', rate: '+0%' };
+      }
+    }
     if (HRD_VOICE_STYLE === 'BOS_KILLER') {
       // Preset BOS_KILLER: tempo tegas (+18%..+22%), pitch rendah berat (-14Hz..-18Hz)
       const killerRate = 18 + (h % 5); // +18% .. +22%
@@ -136,6 +156,61 @@ export function shapeHrdAggressiveText(raw: string): string {
   }
 
   return shaped;
+}
+
+/**
+ * Normalisasi teks HANYA untuk dikirim ke Edge-TTS (JANGAN mengubah subtitle UI).
+ * - Ubah singkatan chat -> bentuk utuh
+ * - Ubah angka uang pendek -> terbilang natural
+ * - Rapikan tanda baca ekstrem
+ */
+export function normalizeTextForTts(text: string): string {
+  let t = text.trim();
+  if (!t) return '';
+
+  // Singkatan chat yang bikin TTS tersandung
+  const shortMap: [RegExp, string][] = [
+    [/\byg\b/gi, 'yang'],
+    [/\btp\b/gi, 'tapi'],
+    [/\bdgn\b/gi, 'dengan'],
+    [/\bbgt\b/gi, 'banget'],
+    [/\butk\b/gi, 'untuk'],
+    [/\bhrs\b/gi, 'harus'],
+    [/\bsm\b/gi, 'sama'],
+    [/\bklo\b/gi, 'kalau'],
+    [/\bgak\b/gi, 'tidak'],
+    [/\bga\b/gi, 'tidak'],
+    [/\bdlm\b/gi, 'dalam'],
+    [/\bspy\b/gi, 'supaya'],
+    [/\bdr\b/gi, 'dari'],
+    [/\bkrn\b/gi, 'karena'],
+    [/\bskrg\b/gi, 'sekarang'],
+    [/\bbsk\b/gi, 'besok'],
+    [/\bkmrn\b/gi, 'kemarin'],
+    [/\blg\b/gi, 'lagi'],
+    [/\btdk\b/gi, 'tidak'],
+    [/\bjg\b/gi, 'juga'],
+    [/\bmsh\b/gi, 'masih'],
+    [/\bbkn\b/gi, 'bukan'],
+  ];
+  for (const [pat, repl] of shortMap) {
+    t = t.replace(pat, repl);
+  }
+
+  // Angka uang pendek: 10jt -> 10 juta, 500rb -> 500 ribu, Rp -> rupiah
+  t = t.replace(/\b(\d+(?:[.,]\d+)?)\s*jt\b/gi, '$1 juta');
+  t = t.replace(/\b(\d+(?:[.,]\d+)?)\s*rb\b/gi, '$1 ribu');
+  t = t.replace(/\bRp\s*(\d)/gi, 'rupiah $1');
+  t = t.replace(/\brp\s*(\d)/gi, 'rupiah $1');
+
+  // Rapikan tanda baca ekstrem
+  t = t.replace(/!{2,}/g, '!');
+  t = t.replace(/\?{2,}/g, '?!');
+  t = t.replace(/\.{3,}/g, '...');
+  t = t.replace(/\s+([!?.,;:])/g, '$1');
+  t = t.replace(/\s+/g, ' ').trim();
+
+  return t;
 }
 
 function escapeXmlForSsml(raw: string): string {
@@ -238,20 +313,46 @@ export async function synthesizeEdgeTtsBase64(
   role: TtsRole,
   options: TtsSynthesisOptions = {}
 ): Promise<string | null> {
-  const preparedText = role === 'HRD' ? shapeHrdAggressiveText(text) : text;
+  let preparedText: string;
+  if (role === 'HRD') {
+    // Normalisasi dulu (singkatan, angka, tanda baca) lalu bentuk agresif
+    const normalized = normalizeTextForTts(text);
+    preparedText = shapeHrdAggressiveText(normalized);
+  } else {
+    preparedText = text;
+  }
   const safeText = escapeXmlForSsml(preparedText);
   if (!safeText) {
     return null;
   }
 
   const timeoutMs = options.timeoutMs ?? EDGE_TTS_TIMEOUT_MS;
-  const cfg = resolveVoiceProsody(role, options.gender, options.seed);
+  // Mood override: kalau mood disediakan, gunakan preset mood; kalau gagal fallback ke default HRD
+  let cfg = resolveVoiceProsody(role, options.gender, options.seed, options.mood);
+  const baseCfg = resolveVoiceProsody(role, options.gender, options.seed, 'neutral');
+  let usedCustomMood = Boolean(options.mood);
 
   for (let attempt = 1; attempt <= EDGE_TTS_MAX_ATTEMPTS; attempt += 1) {
     try {
       return await synthesizeEdgeTtsOnce(safeText, cfg, timeoutMs);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
+      // Fallback safety: prosody custom (mood) gagal -> turun ke default neutral sebelum retry berikutnya
+      if (usedCustomMood && role === 'HRD') {
+        usedCustomMood = false;
+        cfg = baseCfg;
+        if (attempt < EDGE_TTS_MAX_ATTEMPTS) {
+          console.warn(
+            `[EDGE-TTS] Mood prosody gagal untuk ${role} (${cfg.voice}), fallback ke default (${baseCfg.pitch} ${baseCfg.rate}): ${reason} -> retry`
+          );
+          await delayMs(EDGE_TTS_RETRY_DELAY_MS);
+          continue;
+        }
+        console.warn(
+          `[EDGE-TTS] Gagal sintesis suara ${role} setelah fallback mood (${baseCfg.voice} pitch=${baseCfg.pitch} rate=${baseCfg.rate}): ${reason}`
+        );
+        break;
+      }
       if (attempt < EDGE_TTS_MAX_ATTEMPTS) {
         console.warn(
           `[EDGE-TTS] Attempt ${attempt}/${EDGE_TTS_MAX_ATTEMPTS} gagal untuk ${role} (${cfg.voice} pitch=${cfg.pitch} rate=${cfg.rate}): ${reason} -> retry dalam ${EDGE_TTS_RETRY_DELAY_MS}ms...`

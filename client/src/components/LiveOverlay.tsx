@@ -466,8 +466,8 @@ export function LiveOverlay() {
 
   return (
     <div className="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between overflow-hidden select-none">
-      {/* TOP HEADER AREA: rapat di tepi paling atas layar agar Pigura Komisaris & wajah Bu HRD terlihat utuh */}
-      <div className="absolute inset-x-0 top-2 flex flex-col gap-1 px-2.5">
+      {/* TOP HEADER AREA: top-8 (+24px dari top-2) agar aman di bawah UI native TikTok Live */}
+      <div className="absolute inset-x-0 top-8 flex flex-col gap-1 px-2.5">
         {/* Baris 1: Instruksi Ajakan Komen Bebas (Besar, Kontras Tinggi, Glow Tipis) +18% */}
         <div className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-sky-400/80 bg-slate-950/90 px-2.5 py-0.5 text-center shadow-[0_0_14px_rgba(56,189,248,0.35)] backdrop-blur-md">
           <span className="shrink-0 rounded bg-amber-400 px-2 py-1 text-[12.5px] leading-none font-black tracking-tight text-zinc-950 shadow-xs">
@@ -546,7 +546,7 @@ export function LiveOverlay() {
 
         {/* Toast Spill Aib Antrian */}
         {spillToastVisible && pendingSpillSender && (
-          <div className="mt-1.5 flex w-full items-center justify-center rounded-lg border border-orange-400/80 bg-orange-950/92 px-2.5 py-1 shadow-md backdrop-blur-md">
+          <div className="mt-2.5 flex w-full items-center justify-center rounded-lg border border-orange-400/80 bg-orange-950/92 px-2.5 py-1 shadow-md backdrop-blur-md">
             <span className="text-center text-[11.5px] leading-tight font-extrabold tracking-tight text-orange-100">
               🚨 LAPORAN CEPU MASUK DARI @{(pendingSpillSender ?? '').replace(/^@+/, '')} — SIAP BONGKAR AIB!
             </span>
@@ -555,7 +555,7 @@ export function LiveOverlay() {
 
         {/* Kartu Breaking News Spill Aib */}
         {activeSpill && (
-          <div className="mt-1.5 flex w-full items-center justify-center">
+          <div className="mt-2.5 flex w-full items-center justify-center">
             <div
               key={activeSpill.spillId}
               className="w-full overflow-hidden rounded-lg border-2 border-red-400 bg-zinc-950/94 shadow-[0_8px_24px_rgba(0,0,0,0.85),0_0_16px_rgba(239,68,68,0.45)] backdrop-blur-md"

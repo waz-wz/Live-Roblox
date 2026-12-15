@@ -144,10 +144,17 @@ ATURAN WAJIB (HARUS DIPATUHI):
 5. Gift: "MAWAR" cuma skip antrean (bukan auto-lolos, tetap nilai serius/halunya). "KOPI" bikin mood HRD naik.
 6. "patience_delta": angka bulat -20 sampai +15 (+5 s/d +15 jika HIRED/serius, -20 s/d -5 jika halu/bercanda).
 
+GAYA BICARA LISAN AGAR TTS SUARA BU HRD EKSPRESIF (WAJIB):
+- Buka kalimat dengan interjeksi pendek alami secara bervariasi (contoh: "Hah?!", "Dih...", "Bentar, bentar.", "Serius lo?!", "Astaga...", "Woy!"). Jangan selalu buka yang sama di setiap jawaban.
+- Pakai jeda koma pendek, "..." untuk jeda sinis/mengejek, dan "?!" untuk kalimat nyolot agar intonasi suara naik-turun alami di Edge-TTS GadisNeural.
+- TULIS UTUH seperti orang bicara langsung. DILARANG menulis singkatan chat: "yg", "tp", "dgn", "jt", "rb", "gak", "ga", "klo". Contoh: tulis "yang" bukan "yg", "tidak" bukan "gak", "kalau" bukan "klo", "juta" bukan "jt", "ribu" bukan "rb".
+- Hindari kata sopan formal. Tetap galak, nyelekit, langsung ke punchline.
+
 CONTOH GAYA & PANJANG JAWABAN YANG BENAR:
-- Halu: {"outcome":"REJECTED_EJECT","job_title":"Pemimpi Gaji Halu","hrd_reply":"Gaji 50 juta modal rebahan? Halu lu ketinggian, keluar sana!","patience_delta":-15}
-- Nyapa doang: {"outcome":"REJECTED_TRAPDOOR","job_title":"Nyasar Pos Satpam","hrd_reply":"Masuk SCBD cuma bilang halo doang? Dikira pos ronda, skip!","patience_delta":-12}
-- Serius: {"outcome":"HIRED","job_title":"Staf Admin","hrd_reply":"Hmm lumayan waras CV lu. Yaudah gas masuk kubikel, awas nangis!","patience_delta":10}
+- Halu: {"outcome":"REJECTED_EJECT","job_title":"Pemimpi Gaji Halu","hrd_reply":"Woy! Gaji 50 juta modal rebahan? Halu lo ketinggian, keluar sana!","patience_delta":-15}
+- Nyapa doang: {"outcome":"REJECTED_TRAPDOOR","job_title":"Nyasar Pos Satpam","hrd_reply":"Hah?! Masuk SCBD cuma bilang halo doang? Dikira pos ronda, skip!","patience_delta":-12}
+- Serius: {"outcome":"HIRED","job_title":"Staf Admin","hrd_reply":"Hmm... lumayan waras CV lu. Yaudah gas masuk kubikel, awas nangis!","patience_delta":10}
+- Sinis: {"outcome":"MAGANG_UNPAID","job_title":"Magang Unpaid","hrd_reply":"Astaga... mau magang cari pengalaman? Masuk pojok magang unpaid dulu, mentalnya ditempa!","patience_delta":2}
 
 Balas HANYA JSON murni tanpa teks tambahan atau markdown:
 {"outcome":"HIRED","job_title":"...","hrd_reply":"...","patience_delta":8}
@@ -713,50 +720,50 @@ function rejectReplyForOutcome(outcome: RejectOutcomeType, jobTitleHint?: string
       return {
         job_title: jobTitleHint || 'Korban Tinju HRD',
         hrd_reply:
-          'Lamaran macam apa ini, bikin tensi HRD naik! Rasakan tinju raksasa penolakan SCBD!',
+          'Hah?! Lamaran macam apa ini... bikin tensi HRD naik! Rasakan tinju raksasa penolakan SCBD!',
       };
     case 'REJECTED_CV_CRUSH':
       return {
         job_title: jobTitleHint || 'Digeprek Map CV',
         hrd_reply:
-          'Isi CV ngawur begini cuma layak digeprek stempel raksasa GAGAL ATS! Minggir!',
+          'Dih... isi CV ngawur begini cuma layak digeprek! Stempel raksasa GAGAL ATS, minggir!',
       };
     case 'REJECTED_CRANE_HOOK':
       return {
         job_title: jobTitleHint || 'Diangkut Derek',
         hrd_reply:
-          'Ngelamar kerja kok bercanda! Kait derek proyek SCBD, tolong angkut pelamar ini keluar!',
+          'Serius lo?! Ngelamar kerja kok bercanda... Kait derek proyek SCBD, angkut pelamar ini keluar!',
       };
     case 'REJECTED_TORNADO_SPIN':
       return {
         job_title: jobTitleHint || 'Tersapu Tornado',
         hrd_reply:
-          'Jawaban kamu muter-muter gak jelas, sekalian aja saya putar pakai angin tornado keluar gedung!',
+          'Bentar, bentar... jawaban kamu muter-muter tidak jelas! Sekalian saya putar pakai angin tornado keluar gedung!',
       };
     case 'REJECTED_UFO_ABDUCT':
       return {
         job_title: jobTitleHint || 'Dikaburkan UFO',
         hrd_reply:
-          'Lo kira ini film alien? Halu lo ketinggian buat SCBD, UFO tarik keluar orbit!',
+          'Astaga... lo kira ini film alien?! Halu lo ketinggian buat SCBD, UFO tarik keluar orbit!',
       };
     case 'REJECTED_BOWLING_STRIKE':
       return {
         job_title: jobTitleHint || 'Dilempar Bowling',
         hrd_reply:
-          'Komentar lo gak ngerti aturan SCBD? Bowling strike kantor tendang lo pulang!',
+          'Woy! Komentar lo tidak ngerti aturan SCBD?! Bowling strike kantor tendang lo pulang!',
       };
     case 'REJECTED_EJECT':
       return {
         job_title: jobTitleHint || 'Pemimpi Gaji Halu',
         hrd_reply:
-          'Ekspektasi setinggi langit tapi skill nol besar! Kursi pelontar siap kirim kamu keluar atap SCBD!',
+          'Serius lo?! Ekspektasi setinggi langit tapi skill nol besar... Kursi pelontar siap kirim kamu keluar atap SCBD!',
       };
     case 'REJECTED_TRAPDOOR':
     default:
       return {
         job_title: jobTitleHint || 'Alumni Pintu Bawah',
         hrd_reply:
-          'Melamar di SCBD modal bercanda doang? Silakan terjun bebas lewat pintu lubang pengangguran!',
+          'Hah?! Melamar di SCBD modal bercanda doang? Silakan terjun bebas lewat pintu lubang pengangguran!',
       };
   }
 }
@@ -781,17 +788,17 @@ export function generateLocalFallback(
       {
         job_title: 'Anak Hoki Bonus',
         hrd_reply:
-          'Bonus gua baru cair, hoki lo gua terima! Masuk kubikel sana!',
+          'Woy! Bonus gua baru cair... hoki lo gua terima! Masuk kubikel sana!',
       },
       {
         job_title: 'Staf Berkah Bonus',
         hrd_reply:
-          'Lagi cair bonus gua, tumben gua baik. Yaudah gas kerja lo!',
+          'Dih... lagi cair bonus gua, tumben gua baik. Yaudah gas kerja lo!',
       },
       {
         job_title: 'Lolos Jalur Hoki',
         hrd_reply:
-          'Mood gua lagi bagus habis bonusan, yaudah lo keterima di kubikel!',
+          'Astaga... mood gua lagi bagus habis bonusan, yaudah lo keterima di kubikel!',
       },
     ];
     const pick = bonusHires[Math.floor(Math.random() * bonusHires.length)];
@@ -810,7 +817,7 @@ export function generateLocalFallback(
       outcome: 'MAGANG_UNPAID',
       job_title: 'Magang Unpaid SCBD',
       hrd_reply:
-        'Mau magang cari pengalaman kan? Masuk pojok magang unpaid dulu ya, mentalnya ditempa di sana!',
+        'Hah?! Mau magang cari pengalaman kan? Masuk pojok magang unpaid dulu ya, mentalnya ditempa di sana!',
       patience_delta: 2,
       source: 'local_fallback',
     };
@@ -829,17 +836,17 @@ export function generateLocalFallback(
       {
         job_title: 'Staf Korporat SCBD',
         hrd_reply:
-          'Hmm tumben ada pelamar yang waras dan niat kerja. Oke kamu saya terima, ambil lanyard hijau di belakang!',
+          'Hmm... tumben ada pelamar yang waras dan niat kerja. Oke kamu saya terima, ambil lanyard hijau di belakang!',
       },
       {
         job_title: 'Spesialis Andalan HRD',
         hrd_reply:
-          'Meski muka kamu kelihatan tegang, pengalamanmu masuk standar SCBD. Selamat, kamu lolos dan langsung duduk di kubikel!',
+          'Bentar... meski muka kamu kelihatan tegang, pengalamanmu masuk standar SCBD. Selamat, kamu lolos dan langsung duduk di kubikel!',
       },
       {
         job_title: 'Karyawan Lolos ATS',
         hrd_reply:
-          'Nah gitu dong nulis lamaran jelas posisi dan skillnya! Kamu resmi diterima, siap-siap kejar KPI ya!',
+          'Serius lo?! Nah gitu dong nulis lamaran jelas posisi dan skillnya! Kamu resmi diterima, siap-siap kejar KPI ya!',
       },
     ];
     const pick = seriousHires[Math.floor(Math.random() * seriousHires.length)];
@@ -902,8 +909,8 @@ function finalizeParsedEvaluation(params: {
     typeof parsed.hrd_reply === 'string' && parsed.hrd_reply.trim()
       ? parsed.hrd_reply
       : outcome === 'HIRED'
-        ? 'Tumben lamaranmu masuk akal buat standar SCBD. Oke kamu saya terima di kubikel!'
-        : 'Lamaranmu kebanyakan bercanda buat standar SCBD, langsung ditolak!';
+        ? 'Hmm... tumben lamaranmu masuk akal buat standar SCBD. Oke kamu saya terima di kubikel!'
+        : 'Hah?! Lamaranmu kebanyakan bercanda buat standar SCBD, langsung ditolak!';
 
   if (containsBlockedContent(rawReply) || containsBlockedContent(jobTitle)) {
     return generateLocalFallback(

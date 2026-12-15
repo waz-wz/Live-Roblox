@@ -89,6 +89,24 @@ const CHAOS_DURATIONS_MS: Record<ChaosEventType, number> = {
 };
 
 const MAX_FOLLOWER_SET_SIZE = 2000;
+
+/** Map outcome/pedoman event -> mood prosody suara Bu HRD di Edge-TTS */
+export function outcomeToHrdMood(outcome: TurnOutcomeType): 'angry' | 'sarcastic' | 'neutral' | 'hype' {
+  if (isRejectOutcome(outcome)) return 'angry';
+  switch (outcome) {
+    case 'HIRED':
+    case 'ORDAL_HIRED':
+      return 'hype';
+    case 'MAGANG_UNPAID':
+      return 'sarcastic';
+    case 'SPILL_AIB':
+      return 'angry';
+    case 'PHK_MASSAL':
+      return 'angry';
+    default:
+      return 'neutral';
+  }
+}
 const FOLLOW_NOTIFY_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_FOLLOWER_3D_SLOTS = 6;
 /** Prioritas antrean ringan Follower: di atas komentar non-follower (0), di bawah VIP MAWAR (250) / ORDAL (300) */
@@ -1026,6 +1044,7 @@ async function prepareTurnDataForApplicant(
     : item.comment;
 
   // Sintesis Edge-TTS 2 suara secara paralel mengikuti gender pelamar vs Ibu HRD Galak
+  const hrdMood = outcomeToHrdMood(outcome);
   const [applicantAudioBase64, hrdAudioBase64] = await Promise.all([
     synthesizeEdgeTtsBase64(applicantSpokenText, 'APPLICANT', {
       gender: item.gender,
@@ -1033,6 +1052,7 @@ async function prepareTurnDataForApplicant(
     }),
     synthesizeEdgeTtsBase64(hrdReply, 'HRD', {
       seed: item.id,
+      mood: hrdMood,
     }),
   ]);
 
@@ -1558,9 +1578,10 @@ async function maybeStartHrdBreak(
   );
   emitState();
 
+  // Break selesai -> HRD kembali duduk -> hype ringan (bukan angry). Depart aman netral.
   const [departAudioBase64, returnAudioBase64] = await Promise.all([
-    synthesizeEdgeTtsBase64(departText, 'HRD', { seed: `${breakId}-dep` }),
-    synthesizeEdgeTtsBase64(returnText, 'HRD', { seed: `${breakId}-ret` }),
+    synthesizeEdgeTtsBase64(departText, 'HRD', { seed: `${breakId}-dep`, mood: 'neutral' }),
+    synthesizeEdgeTtsBase64(returnText, 'HRD', { seed: `${breakId}-ret`, mood: 'hype' }),
   ]);
 
   // Jika dibatalkan oleh Emergency Skip / Clear Queue / disconnect saat menunggu sintesis TTS
