@@ -9,6 +9,7 @@ import {
   resetSpamDedupHistory,
 } from '../config/chatFilter.js';
 import {
+  BOUQUET_SALTING_COOLDOWN_MS,
   GIFT_ACTION_CONFIG,
   SPILL_AIB_COOLDOWN_MS,
   type GiftActionType,
@@ -34,6 +35,9 @@ import type {
   ActiveTurnPublicState,
   ApplicantGender,
   ApplicantItem,
+  BouquetAckPayload,
+  BouquetPlayPayload,
+  BouquetQueuedPayload,
   ChaosEventType,
   ChaosPlayPayload,
   ConnectorStatusState,
@@ -141,6 +145,8 @@ interface BroadcasterCallbacks {
   emitChaosPlay: (payload: ChaosPlayPayload) => void;
   emitChaosAbort: (reason: string) => void;
   emitFollowNew: (payload: FollowNotificationPayload) => void;
+  emitBouquetQueued: (payload: BouquetQueuedPayload) => void;
+  emitBouquetPlay: (payload: BouquetPlayPayload) => void;
 }
 
 interface InternalTurnContext {
@@ -205,6 +211,20 @@ let buffReservedByTurnId: string | null = null;
 let manualBreakRequested = false;
 let nextScheduledBreakAtMs = Date.now() + HRD_BREAK_INTERVAL_MS;
 let lastSpillAibAcceptedAtMs = 0;
+let lastBouquetSaltingAcceptedAtMs = 0;
+
+interface BouquetQueueItem {
+  id: string;
+  sender: string;
+  timestamp: number;
+  replyText: string;
+  announcementText: string;
+  announcementAudioBase64: string | null;
+  replyAudioBase64: string | null;
+  patienceAfter: number;
+}
+const bouquetQueue: BouquetQueueItem[] = [];
+let activeBouquet: BouquetQueueItem | null = null;
 
 /** Pelacak socket client aktif & status unlock audio (mencegah tab bisu memotong tab utama OBS) */
 const connectedClientAudioMap = new Map<string, boolean>();
@@ -243,7 +263,9 @@ const state: ServerGameState = {
   lastEventLog: null,
   eventLogs: [],
   lastFxEvent: null,
-};
+  bouquetQueue: [],
+  activeBouquet: null,
+}; // bouquet sync appended below in getState()
 
 // Saat operator melakukan hot-swap konfigurasi LLM dari panel, bersihkan hasil prefetch
 // yang sebelumnya memakai local_fallback agar antrean berikutnya langsung merasakan otak AI baru.
@@ -669,6 +691,8 @@ export function getState(): ServerGameState {
     lastEventLog: state.lastEventLog ? { ...state.lastEventLog } : null,
     eventLogs: [...state.eventLogs],
     lastFxEvent: state.lastFxEvent ? { ...state.lastFxEvent } : null,
+    bouquetQueue: [...bouquetQueue],
+    activeBouquet: activeBouquet ? { ...activeBouquet } : null,
   };
 }
 
@@ -2019,10 +2043,10 @@ export function handleSimComment(
   return getState();
 }
 
-export function handleSimGift(
+export async function handleSimGift(
   payload: SimGiftPayload,
   origin: EventOrigin = 'simulator'
-): ServerGameState {
+): Promise<ServerGameState> {
   const now = Date.now();
   const rawUsername = (payload?.username ?? '').trim();
   const username = sanitizeUsername(rawUsername);
@@ -2063,6 +2087,26 @@ export function handleSimGift(
       return getState();
     }
     lastSpillAibAcceptedAtMs = now;
+  }
+
+  // Anti-spam cooldown khusus BOUQUET_SALTING (gift "Buket")
+  if (rule.action === 'BOUQUET_SALTING') {
+    const elapsedMs = now - lastBouquetSaltingAcceptedAtMs;
+    if (lastBouquetSaltingAcceptedAtMs > 0 && elapsedMs < BOUQUET_SALTING_COOLDOWN_MS) {
+      const remainSec = ((BOUQUET_SALTING_COOLDOWN_MS - elapsedMs) / 1000).toFixed(1);
+      console.info(
+        `[GIFT-COOLDOWN] BOUQUET_SALTING dari @${username} diabaikan (${remainSec}s tersisa).`
+      );
+      if (origin === 'simulator') {
+        appendLog(
+          'control',
+          `COOLDOWN 8s: Buket dari @${username} ditahan (${remainSec}s tersisa).`
+        );
+        emitState();
+      }
+      return getState();
+    }
+    lastBouquetSaltingAcceptedAtMs = now;
   }
 
   const nextTotal = (gifterTotals.get(userKey) ?? 0) + resolvedCoins;
@@ -2221,6 +2265,15 @@ export function handleSimGift(
     return getState();
   }
 
+  // ========================================================================
+  // GIFT BOUQUET_SALTING (Buket / Bouquet) -> QUEUE + ACK ARSITEKTUR (mirror SPILL_AIB)
+  // Overlay visual non-blocking: kemunculan bouquet di atas HRD dengan salting shy,
+  // TTS jawaban, dan sequencer client-side (3D choreografi + ACK bouquet:completed).
+  // ========================================================================
+  if (rule.action === 'BOUQUET_SALTING') {
+    return await enqueueBouquetGift(username, origin);
+  }
+
   // Gift lainnya (ORDAL, PHK_MASSAL, KOPI, REGULER, atau SPILL_AIB saat panggung idle)
   const id = randomUUID();
   const gender = resolveApplicantGender(username, customComment);
@@ -2287,6 +2340,187 @@ export function handleSimGift(
 
   void maybeStartNextTurn();
   triggerFrontQueuePrefetch();
+  return getState();
+}
+
+// ========================================================================
+// BOUQUET_SALTING QUEUE + ACK ARCHITECTURE (mirror SPILL_AIB)
+// ========================================================================
+const BOUQUET_SHY_TEXTS = [
+  'Eh, ini buket buat gua, {sender}?! Apaan sih... biasa aja kali, tapi makasih ya, manis banget!',
+  'Dih, {sender}, ngapain ngasih bunga segala?! Gua gak gampang luluh tau... yaudah deh, makasih banyak ya!',
+  'Waduh, {sender} bikin gua salting tau gak?! Jangan gitu di depan karyawan... makasih ya bunganya!',
+  'Hah?! Buket mawar dari {sender}?! Ih, gak usah romantis gitu! Makasih ya... aduh, gerah banget!',
+  'Bentar, bentar... {sender}, lo beneran ngasih gua buket?! Duh, muka gua merah gak sih?! Makasih ya!',
+  'Aduh, {sender}... mau nyogok gua pakai bunga?! Gak mempan ya... tapi makasih banyak, gua taruh meja!',
+];
+
+function pickRandomShyText(sender: string): string {
+  const idx = Math.floor(Math.random() * BOUQUET_SHY_TEXTS.length);
+  return BOUQUET_SHY_TEXTS[idx].replace('{sender}', sender);
+}
+
+function buildAnnouncementText(sender: string): string {
+  return `Pengumuman! ${sender} baru saja mengirimkan buket ke Bu HRD!`;
+}
+
+async function synthesizeBouquetAnnouncement(text: string): Promise<string | null> {
+  try {
+    return await synthesizeEdgeTtsBase64(text, 'HRD', { mood: 'hype' });
+  } catch (e) {
+    console.warn('[BOUQUET] Edge-TTS announcement gagal, fallback neutral:', e);
+    try {
+      return await synthesizeEdgeTtsBase64(text, 'HRD', { mood: 'neutral' });
+    } catch (e2) {
+      console.error('[BOUQUET] Edge-TTS announcement fallback gagal:', e2);
+      return null;
+    }
+  }
+}
+
+async function synthesizeBouquetReply(text: string): Promise<string | null> {
+  try {
+    return await synthesizeEdgeTtsBase64(text, 'HRD', { mood: 'shy' });
+  } catch (e) {
+    console.warn('[BOUQUET] Edge-TTS shy gagal, fallback default:', e);
+    try {
+      return await synthesizeEdgeTtsBase64(text, 'HRD', { mood: 'neutral' });
+    } catch (e2) {
+      console.error('[BOUQUET] Edge-TTS reply fallback gagal:', e2);
+      return null;
+    }
+  }
+}
+
+async function synthesizeBouquetTtsPair(sender: string): Promise<{
+  announcementText: string;
+  announcementAudioBase64: string | null;
+  replyText: string;
+  replyAudioBase64: string | null;
+}> {
+  const replyText = pickRandomShyText(sender);
+  const announcementText = buildAnnouncementText(sender);
+  const [announcementAudioBase64, replyAudioBase64] = await Promise.all([
+    synthesizeBouquetAnnouncement(announcementText),
+    synthesizeBouquetReply(replyText),
+  ]);
+  return { announcementText, announcementAudioBase64, replyText, replyAudioBase64 };
+}
+
+async function enqueueBouquetGift(sender: string, origin: EventOrigin): Promise<ServerGameState> {
+  const now = Date.now();
+  const { announcementText, announcementAudioBase64, replyText, replyAudioBase64 } =
+    await synthesizeBouquetTtsPair(sender);
+  const item: BouquetQueueItem = {
+    id: randomUUID(),
+    sender,
+    timestamp: now,
+    replyText,
+    announcementText,
+    announcementAudioBase64,
+    replyAudioBase64,
+    patienceAfter: 0,
+  };
+
+  if (isProcessingTurn || isHrdBreakActive || isChaosActive) {
+    // Queue it
+    bouquetQueue.push(item);
+    const queueCount = bouquetQueue.length;
+
+    state.hrdPatience = clampPatience(
+      state.hrdPatience + GIFT_ACTION_CONFIG.BOUQUET_SALTING.patienceDelta
+    );
+
+    appendLog(
+      'gift',
+      `BOUQUET antrean dari @${sender} (posisi #${queueCount}). Sabar HRD +25% -> ${state.hrdPatience}%`
+    );
+
+    item.patienceAfter = state.hrdPatience;
+
+    callbacks?.emitBouquetQueued({
+      id: item.id,
+      sender: item.sender,
+      queueCount,
+    });
+
+    emitState();
+    return getState();
+  }
+
+  // Stage idle -> play immediately (lock turn)
+  activeBouquet = item;
+  item.patienceAfter = clampPatience(
+    state.hrdPatience + GIFT_ACTION_CONFIG.BOUQUET_SALTING.patienceDelta
+  );
+  state.hrdPatience = item.patienceAfter;
+
+  callbacks?.emitBouquetPlay({
+    id: item.id,
+    sender: item.sender,
+    replyText: item.replyText,
+    announcementText: item.announcementText,
+    announcementAudioBase64: item.announcementAudioBase64,
+    replyAudioBase64: item.replyAudioBase64,
+    patienceAfter: item.patienceAfter,
+  });
+
+  // Safety timeout ~12s waiting for ACK
+  const timeoutHandle = setTimeout(() => {
+    if (activeBouquet && activeBouquet.id === item.id) {
+      console.warn('[BOUQUET] Safety timeout 12s - forcing ACK & cleanup');
+      activeBouquet = null;
+      state.hrdPatience = clampPatience(state.hrdPatience + 5); // small recovery
+      emitState();
+    }
+  }, 12000);
+
+  (globalThis as any).__bouquetAckTimeout = timeoutHandle;
+
+  appendLog('gift', `BOUQUET main dari @${sender} -> salting shy dimulai!`);
+  emitState();
+  return getState();
+}
+
+export function handleBouquetAck(ackPayload: BouquetAckPayload): ServerGameState {
+  if (activeBouquet && activeBouquet.id === ackPayload.id) {
+    const timeoutHandle = (globalThis as any).__bouquetAckTimeout;
+    if (timeoutHandle) clearTimeout(timeoutHandle);
+
+    // Process queue for next bouquet if any
+    activeBouquet = null;
+    if (bouquetQueue.length > 0) {
+      const next = bouquetQueue.shift()!;
+      // Process next queued bouquet (TTS already synthesized)
+      next.patienceAfter = clampPatience(
+        state.hrdPatience + GIFT_ACTION_CONFIG.BOUQUET_SALTING.patienceDelta
+      );
+      state.hrdPatience = next.patienceAfter;
+      activeBouquet = next;
+      callbacks?.emitBouquetPlay({
+        id: next.id,
+        sender: next.sender,
+        replyText: next.replyText,
+        announcementText: next.announcementText,
+        announcementAudioBase64: next.announcementAudioBase64,
+        replyAudioBase64: next.replyAudioBase64,
+        patienceAfter: next.patienceAfter,
+      });
+      const t2 = setTimeout(() => {
+        if (activeBouquet && activeBouquet.id === next.id) {
+          console.warn('[BOUQUET] Safety timeout 12s (queued) - forcing ACK & cleanup');
+          activeBouquet = null;
+          state.hrdPatience = clampPatience(state.hrdPatience + 5);
+          emitState();
+        }
+      }, 12000);
+      (globalThis as any).__bouquetAckTimeout = t2;
+      appendLog('gift', `BOUQUET antrean lanjut: @${next.sender} -> salting shy dimulai!`);
+    }
+
+    appendLog('gift', `BOUQUET ACK diterima @${ackPayload.id} -> bersih, HRD sabar ${state.hrdPatience}%`);
+    emitState();
+  }
   return getState();
 }
 

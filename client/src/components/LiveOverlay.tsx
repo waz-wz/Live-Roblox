@@ -156,6 +156,14 @@ interface GiftLegendMeta {
 
 const GIFT_LEGEND_ITEMS: GiftLegendMeta[] = [
   {
+    id: 'buket',
+    iconSrc: '/gifts/buket.png',
+    alt: 'Buket',
+    label: 'Salting',
+    borderClass: 'border-pink-300/60',
+    labelClass: 'text-pink-200',
+  },
+  {
     id: 'mawar',
     iconSrc: '/gifts/mawar.png',
     alt: 'Mawar',
@@ -310,6 +318,8 @@ export function LiveOverlay() {
   const pendingSpillCount = useGameStore((s) => s.pendingSpillCount);
   const pendingSpillSender = useGameStore((s) => s.pendingSpillSender);
   const activeSpill = useGameStore((s) => s.activeSpill);
+  const bouquetVisual = useGameStore((s) => s.bouquetVisual);
+  const setBouquetPhase = useGameStore((s) => s.setBouquetPhase);
 
   const [activeStamp, setActiveStamp] = useState<StampConfig | null>(null);
   const [activeLanyard, setActiveLanyard] = useState<LanyardToastItem | null>(null);
@@ -319,6 +329,8 @@ export function LiveOverlay() {
   const stampTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lanyardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const spillToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bouquetToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bouquetQueuedPhaseRef = useRef(false);
 
   useEffect(() => {
     if (!spillQueued || spillToastTimerRef.current) {
@@ -330,6 +342,21 @@ export function LiveOverlay() {
       setSpillToastVisible(false);
     }, 3500);
   }, [spillQueued]);
+
+  // Bouquet toast when queued - auto dismiss after 3s
+  useEffect(() => {
+    if (!bouquetVisual || bouquetQueuedPhaseRef.current) {
+      return;
+    }
+    if (bouquetVisual.phase === 'idle') {
+      bouquetQueuedPhaseRef.current = true;
+      setBouquetPhase('banner');
+      bouquetToastTimerRef.current = setTimeout(() => {
+        bouquetToastTimerRef.current = null;
+        bouquetQueuedPhaseRef.current = false;
+      }, 3000);
+    }
+  }, [bouquetVisual, setBouquetPhase]);
 
   const isBreakMode = Boolean(hrdBreak?.active || hrdBreakVisual);
 
@@ -552,6 +579,17 @@ export function LiveOverlay() {
             </span>
           </div>
         )}
+
+        {/* Toast Buket Salting */}
+        {bouquetQueuedPhaseRef.current && bouquetVisual?.sender && (
+          <div className="mt-2.5 flex w-full items-center justify-center rounded-lg border border-pink-300/80 bg-zinc-950/94 px-2.5 py-1 shadow-md backdrop-blur-md animate-pulse">
+            <span className="text-center text-[11.5px] leading-tight font-extrabold tracking-tight text-pink-100">
+              💐 @{bouquetVisual.sender.replace(/^@+/, '')} KIRIM BUKET! BU HRD MULAI SALTING...
+            </span>
+          </div>
+        )}
+
+
 
         {/* Kartu Breaking News Spill Aib */}
         {activeSpill && (

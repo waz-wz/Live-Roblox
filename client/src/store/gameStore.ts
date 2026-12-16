@@ -54,6 +54,17 @@ export interface ChaosVisualState {
   startedAtMs: number;
 }
 
+export interface BouquetVisualState {
+  id: string;
+  sender: string;
+  replyText: string;
+  audioBase64: string | null;
+  phase: 'idle' | 'playing' | 'banner' | 'running' | 'salto' | 'desk' | 'returning';
+  startedAtMs: number;
+  phaseStartedAtMs: number;
+  patienceAfter: number;
+}
+
 const MAX_FOLLOWER_3D_SLOTS = 6;
 const FOLLOW_BURST_WINDOW_MS = 2000;
 const FOLLOW_BURST_THRESHOLD = 5;
@@ -108,6 +119,11 @@ interface GameStoreState {
   pendingSpillSender: string | null;
   activeSpill: ActiveSpillPublicState | null;
   setSpillQueued: (payload: { spillQueued: boolean; pendingSpillCount: number; pendingSpillSender: string | null; activeSpill: ActiveSpillPublicState | null }) => void;
+
+  /** Bouquet Salting state */
+  bouquetVisual: BouquetVisualState | null;
+  setBouquetVisual: (visual: BouquetVisualState | null) => void;
+  setBouquetPhase: (phase: BouquetVisualState['phase']) => void;
 
   syncFromServer: (payload: ServerGameState) => void;
   beginApplicantWalkIn: (applicant: ApplicantItem) => void;
@@ -174,6 +190,7 @@ export const useGameStore = create<GameStoreState>((set) => ({
   pendingSpillCount: 0,
   pendingSpillSender: null,
   activeSpill: null,
+  bouquetVisual: null,
 
   syncFromServer: (payload) =>
     set((prev) => {
@@ -376,4 +393,10 @@ export const useGameStore = create<GameStoreState>((set) => ({
       pendingSpillSender: payload.pendingSpillSender,
       activeSpill: payload.activeSpill ? { ...payload.activeSpill } : null,
     }),
+
+  setBouquetVisual: (visual) => set({ bouquetVisual: visual }),
+  setBouquetPhase: (phase) =>
+    set((state) => ({
+      bouquetVisual: state.bouquetVisual ? { ...state.bouquetVisual, phase, phaseStartedAtMs: Date.now() } : null,
+    })),
 }));

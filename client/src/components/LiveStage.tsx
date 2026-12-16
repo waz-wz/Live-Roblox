@@ -12,10 +12,14 @@ import * as THREE from 'three';
 import { Physics } from '@react-three/rapier';
 import { playSfx } from '../audio/sfxEngine';
 import {
+  BOUQUET_WAYPOINTS,
+  BOUQUET_SALTO_POINT,
+  BOUQUET_DESK_CORNER_POS,
   CAMERA_FOV,
   CAMERA_POS,
   CUBICLE_SEAT_OFFSET,
   CUBICLE_SLOTS,
+  HRD_CHAR_POS,
   INTERN_SLOTS,
   TRAPDOOR_CENTER,
   type Vec3,
@@ -51,6 +55,7 @@ import {
 } from './scene/PhysicsEffectsLayer';
 import { TrapdoorAndChair } from './scene/TrapdoorAndChair';
 import { WaypointWalker } from './scene/WaypointWalker';
+import { BouquetProp } from './scene/BouquetProp';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -193,6 +198,7 @@ function ScbdOfficeScene() {
   const cubicleEmployees = useGameStore((s) => s.cubicleEmployees);
   const internEmployees = useGameStore((s) => s.internEmployees);
   const commissioner = useGameStore((s) => s.commissioner);
+  const bouquetVisual = useGameStore((s) => s.bouquetVisual);
   const lastFxEvent = useGameStore((s) => s.lastFxEvent);
   const stageCleanupNonce = useGameStore((s) => s.stageCleanupNonce);
   const hardClearNonce = useGameStore((s) => s.hardClearNonce);

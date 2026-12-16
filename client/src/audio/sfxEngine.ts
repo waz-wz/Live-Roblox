@@ -31,7 +31,9 @@ export type SfxName =
   | 'bass_drop'
   | 'vine_boom'
   | 'slide_whistle'
-  | 'whoosh';
+  | 'whoosh'
+  | 'bouquet_sparkle'
+  | 'salto_flip';
 
 let sharedAudioCtx: AudioContext | null = null;
 let activeChaosBusGain: GainNode | null = null;
@@ -65,6 +67,8 @@ const customBufferCache = new Map<SfxName, AudioBuffer | 'procedural'>([
   ['vine_boom', 'procedural'],
   ['slide_whistle', 'procedural'],
   ['whoosh', 'procedural'],
+  ['bouquet_sparkle', 'procedural'],
+  ['salto_flip', 'procedural'],
 ]);
 
 export function getMasterBus(ctx: AudioContext): AudioNode {
@@ -955,6 +959,46 @@ function synthWhoosh(ctx: AudioContext): void {
   noise.connect(bp).connect(g).connect(getMasterBus(ctx)); noise.start(now);
 }
 
+/** playBouquetSparkle(): arpeggio naik cepat di atas Master Limiter */
+function synthBouquetSparkle(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  const bus = getMasterBus(ctx);
+  const notes = [523, 659, 784, 1047]; // C5 E5 G5 C6
+  notes.forEach((freq, i) => {
+    const o = ctx.createOscillator(); const g = ctx.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(freq, now);
+    const t = now + i * 0.06;
+    g.gain.setValueAtTime(0, t - 0.02);
+    g.gain.linearRampToValueAtTime(0.18, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+    o.connect(g).connect(bus); o.start(t); o.stop(t + 0.26);
+  });
+}
+
+/** playSaltoFlip(): whoosh + boing + chime (salto 360°) */
+function synthSaltoFlip(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  const bus = getMasterBus(ctx);
+
+  // whoosh
+  const noise = ctx.createBufferSource(); noise.buffer = createNoiseBuffer(ctx, 0.35);
+  const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.setValueAtTime(400, now); bp.frequency.exponentialRampToValueAtTime(3000, now + 0.45);
+  const ng = ctx.createGain(); ng.gain.setValueAtTime(0, now); ng.gain.linearRampToValueAtTime(0.35, now + 0.18); ng.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+  noise.connect(bp).connect(ng).connect(bus); noise.start(now);
+
+  // boing (sebelah kanan)
+  const boing = ctx.createOscillator(); const bg = ctx.createGain();
+  boing.type = 'triangle'; boing.frequency.setValueAtTime(300, now + 0.5); boing.frequency.exponentialRampToValueAtTime(900, now + 0.75);
+  bg.gain.setValueAtTime(0.25, now + 0.5); bg.gain.exponentialRampToValueAtTime(0.001, now + 0.85);
+  boing.connect(bg).connect(bus); boing.start(now + 0.5); boing.stop(now + 0.9);
+
+  // chime atas
+  const chime = ctx.createOscillator(); const cg = ctx.createGain();
+  chime.type = 'sine'; chime.frequency.setValueAtTime(1568, now + 1.0); // G6
+  cg.gain.setValueAtTime(0.3, now + 1.0); cg.gain.exponentialRampToValueAtTime(0.001, now + 1.4);
+  chime.connect(cg).connect(bus); chime.start(now + 1.0); chime.stop(now + 1.45);
+}
+
 function playProceduralSfx(ctx: AudioContext, name: SfxName): void {
   switch (name) {
     case 'stamp_hired':
@@ -1020,6 +1064,8 @@ function playProceduralSfx(ctx: AudioContext, name: SfxName): void {
     case 'vine_boom': synthVineBoom(ctx); break;
     case 'slide_whistle': synthSlideWhistle(ctx); break;
     case 'whoosh': synthWhoosh(ctx); break;
+    case 'bouquet_sparkle': synthBouquetSparkle(ctx); break;
+    case 'salto_flip': synthSaltoFlip(ctx); break;
   }
 }
 
@@ -1048,4 +1094,12 @@ export async function playSfx(name: SfxName, audioUnlocked: boolean): Promise<vo
   }
 
   playProceduralSfx(ctx, name);
+}
+
+export function playBouquetSparkle(audioUnlocked: boolean): void {
+  void playSfx('bouquet_sparkle', audioUnlocked);
+}
+
+export function playSaltoFlip(audioUnlocked: boolean): void {
+  void playSfx('salto_flip', audioUnlocked);
 }

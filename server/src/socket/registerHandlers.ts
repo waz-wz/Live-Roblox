@@ -4,6 +4,7 @@ import {
   canSocketDriveTurnLifecycle,
   configureGameBroadcaster,
   getState,
+  handleBouquetAck,
   handleChaosFinished,
   handleControlClear,
   handleControlSkip,
@@ -26,6 +27,7 @@ import {
   updateConnectorStatus,
 } from '../state/gameState.js';
 import type {
+  BouquetAckPayload,
   ChaosAckPayload,
   ClientAudioStatusPayload,
   ConnectDirectTikTokPayload,
@@ -70,6 +72,12 @@ export function registerSocketHandlers(io: Server): void {
     },
     emitFollowNew: (payload) => {
       io.emit('follow:new', payload);
+    },
+    emitBouquetQueued: (payload) => {
+      io.emit('bouquet:queued', payload);
+    },
+    emitBouquetPlay: (payload) => {
+      io.emit('bouquet:play', payload);
     },
   });
 
@@ -159,6 +167,23 @@ export function registerSocketHandlers(io: Server): void {
     socket.on('chaos:completed', (payload: ChaosAckPayload) => {
       if (payload?.chaosId && canSocketDriveTurnLifecycle(socket.id)) {
         handleChaosFinished(payload.chaosId);
+      }
+    });
+
+    socket.on('control:trigger_bouquet', () => {
+      const testSender = [
+        'ViewerKacau', 'SaltingLover', 'AnonBuket', 'HRDShyFan',
+        'GiftGiver', 'BouquetTest', 'SecretAdmirer', 'MaulidaPutri',
+      ][Math.floor(Math.random() * 8)];
+      handleSimGift(
+        { username: testSender, giftName: 'Buket', giftId: 'bouquet', coins: 1 },
+        'simulator'
+      );
+    });
+
+    socket.on('bouquet:completed', (payload: BouquetAckPayload) => {
+      if (payload?.id && canSocketDriveTurnLifecycle(socket.id)) {
+        handleBouquetAck(payload);
       }
     });
 

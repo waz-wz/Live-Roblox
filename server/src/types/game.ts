@@ -12,7 +12,8 @@ export type GiftId =
   | 'traktir_kopi'
   | 'jalur_ordal'
   | 'spill_aib'
-  | 'phk_massal';
+  | 'phk_massal'
+  | 'bouquet';
 
 export type InputMode = 'SIMULATOR' | 'TIKFINITY_WS' | 'DIRECT_TIKTOK';
 
@@ -121,6 +122,26 @@ export interface SpillPlayPayload {
 
 export interface SpillAckPayload {
   spillId: string;
+}
+
+export interface BouquetQueuedPayload {
+  id: string;
+  sender: string;
+  queueCount: number;
+}
+
+export interface BouquetPlayPayload {
+  id: string;
+  sender: string;
+  replyText: string;
+  announcementText: string;
+  announcementAudioBase64: string | null;
+  replyAudioBase64: string | null;
+  patienceAfter: number;
+}
+
+export interface BouquetAckPayload {
+  id: string;
 }
 
 export interface FollowerNpcSlot {
@@ -307,6 +328,8 @@ export interface ServerGameState {
   lastEventLog: EventLogEntry | null;
   eventLogs: EventLogEntry[];
   lastFxEvent: StageFxEvent | null;
+  bouquetQueue: { id: string; sender: string; timestamp: number }[];
+  activeBouquet: { id: string; sender: string; timestamp: number } | null;
 }
 
 export interface SimCommentPayload {

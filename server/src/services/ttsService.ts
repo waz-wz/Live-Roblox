@@ -23,7 +23,7 @@ export interface TtsSynthesisOptions {
   gender?: ApplicantGender;
   seed?: string;
   timeoutMs?: number;
-  mood?: 'angry' | 'sarcastic' | 'neutral' | 'hype';
+  mood?: 'angry' | 'sarcastic' | 'neutral' | 'hype' | 'shy';
 }
 
 interface VoiceProsodyConfig {
@@ -64,7 +64,7 @@ export function resolveVoiceProsody(
   role: TtsRole,
   gender: ApplicantGender = 'male',
   seed = '',
-  mood?: 'angry' | 'sarcastic' | 'neutral' | 'hype'
+  mood?: 'angry' | 'sarcastic' | 'neutral' | 'hype' | 'shy'
 ): VoiceProsodyConfig {
   const h = hashSeed(seed || `${Date.now()}-${Math.random()}`);
 
@@ -82,6 +82,8 @@ export function resolveVoiceProsody(
           return { voice: 'id-ID-GadisNeural', pitch: '-3Hz', rate: '-4%' };
         case 'hype':
           return { voice: 'id-ID-GadisNeural', pitch: '+2Hz', rate: '+6%' };
+        case 'shy':
+          return { voice: 'id-ID-GadisNeural', pitch: '+8Hz', rate: '+8%' };
         case 'neutral':
         default:
           return { voice: 'id-ID-GadisNeural', pitch: '+0Hz', rate: '+0%' };
@@ -163,10 +165,45 @@ export function shapeHrdAggressiveText(raw: string): string {
  * - Ubah singkatan chat -> bentuk utuh
  * - Ubah angka uang pendek -> terbilang natural
  * - Rapikan tanda baca ekstrem
+ * - STRIP ALL emojis, pictographics, kaomoji, and symbols @ ~ * _ before TTS synthesis
  */
 export function normalizeTextForTts(text: string): string {
   let t = text.trim();
   if (!t) return '';
+
+  // Strip ALL Unicode emojis, pictographics, symbols (Emoji, Dingbats, Transport, Misc Symbols, etc.)
+  t = t.replace(/[\u{1F300}-\u{1F9FF}\u{1FA70}-\u{1FAFF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F000}-\u{1F02F}\u{1F0A0}-\u{1F0FF}\u{1F100}-\u{1F1FF}\u{1F200}-\u{1F2FF}\u{1F300}-\u{1F5FF}\u{1F600}-\u{1F64F}\u{1F680}-\u{1F6FF}\u{1F700}-\u{1F77F}\u{1F780}-\u{1F7FF}\u{1F800}-\u{1F8FF}\u{1F900}-\u{1F9FF}\u{1FA00}-\u{1FA6F}\u{1FA70}-\u{1FAFF}\u{E0020}-\u{E007F}]/gu, '');
+
+  // Strip kaomoji / ASCII emoticons: >.< ^_^ :D :P ;) :3 UwU OwO >_< T_T >.< <3 </3 etc.
+  t = t.replace(/(?:^|\s)[<>]?[:;=8xX][\-oO\^]?[\)\]\(\]DdpPbB\/\|\\@\*][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[\)\]\(\]DdpPbB\/\|\\@\*][\-oO\^]?[:;=8xX][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?\^[\-_]\^?[<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?T[_T][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[UuOo][wW][UuOo][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[Oo][wW][Oo][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[<>][\.][<>][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[<>][\_][<>][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[\-][\_][\-][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[\:][3][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[\:][\)\]\(\]DdpPbB][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[\;][\)\]\(\]DdpPbB][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[\:][Pp][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[\:][\/\\\|][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[\:][\*][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[\:][@][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[\:][\^][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[\:][\-][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[\:][oO][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[\:][\$][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[\:][#][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[\:][!][<>]?(?:\s|$)/g, ' ');
+  t = t.replace(/(?:^|\s)[<>]?[\:][\?][<>]?(?:\s|$)/g, ' ');
+
+  // Strip remaining kaomoji patterns like >.<, >_< enclosed in brackets (avoid stripping sentence periods)
+  t = t.replace(/[<>][.\-_][<>]?/g, ' ');
+
+  // Strip specific symbols: @ ~ * _
+  t = t.replace(/[@~*_]/g, '');
 
   // Singkatan chat yang bikin TTS tersandung
   const shortMap: [RegExp, string][] = [

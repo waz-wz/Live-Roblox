@@ -18,6 +18,9 @@ import {
   CAM_APPLICANT_FOV,
   CAM_APPLICANT_POS,
   CAM_APPLICANT_TARGET,
+  CAM_BOUQUET_FOV,
+  CAM_BOUQUET_POS,
+  CAM_BOUQUET_TARGET,
   CAM_HRD_BALCONY_FOV,
   CAM_HRD_BALCONY_POS,
   CAM_HRD_BALCONY_TARGET,
@@ -44,6 +47,7 @@ export type CameraMode =
   | 'CLOSEUP_HRD'
   | 'HRD_BREAK_WALK'
   | 'HRD_BALCONY'
+  | 'BOUQUET'
   | 'ACTION_FOCUS';
 
 export type ActionFocusKind = 'REJECT' | 'WALK_HALL' | 'HALL_CHAOS';
@@ -143,6 +147,15 @@ export function useDesiredCameraMode(): CameraMode {
       }
     }
 
+    // Bouquet Salting: wide-shot so full run path + salto stay in vertical frame
+    if (
+      s.bouquetVisual &&
+      s.bouquetVisual.phase !== 'idle' &&
+      s.bouquetVisual.phase !== 'returning'
+    ) {
+      return 'BOUQUET';
+    }
+
     const phase = s.activeTurn?.phase;
 
     // Immediately pull back out of CLOSEUP_HRD during preOutcomeZoom (~300ms before trap starts)
@@ -188,6 +201,11 @@ const BASE_SHOTS: Record<
     pos: new THREE.Vector3(...CAM_HRD_BALCONY_POS),
     target: new THREE.Vector3(...CAM_HRD_BALCONY_TARGET),
     fov: CAM_HRD_BALCONY_FOV,
+  },
+  BOUQUET: {
+    pos: new THREE.Vector3(...CAM_BOUQUET_POS),
+    target: new THREE.Vector3(...CAM_BOUQUET_TARGET),
+    fov: CAM_BOUQUET_FOV,
   },
 };
 
@@ -305,7 +323,7 @@ export function CameraRig({ shakeSignal }: { shakeSignal: ShakeSignal | null }) 
     } else {
       shot = BASE_SHOTS[mode];
       lambda =
-        mode === 'HRD_BREAK_WALK' || mode === 'HRD_BALCONY'
+        mode === 'HRD_BREAK_WALK' || mode === 'HRD_BALCONY' || mode === 'BOUQUET'
           ? 4.6
           : mode === 'INTERVIEW_STAGE'
             ? 6.5

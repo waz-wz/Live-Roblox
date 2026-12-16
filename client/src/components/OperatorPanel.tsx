@@ -41,6 +41,7 @@ import {
   emitSimOutcome,
   emitTestHrdBreak,
   emitTestSpillAib,
+  emitTestBouquet,
   emitTriggerChaos,
   fetchLlmConfig,
   requestAndPlayHrdVoiceTest,
@@ -966,6 +967,13 @@ export function OperatorPanel() {
               className="col-span-2 flex items-center justify-center gap-1.5 rounded-md border border-orange-500/50 bg-orange-500/15 px-2.5 py-2 text-[11px] font-bold text-orange-200 transition hover:bg-orange-500/25 disabled:cursor-not-allowed disabled:opacity-45"
             >
               🚨 Tes Spill Aib
+            </button>
+            <button
+              type="button"
+              onClick={() => emitTestBouquet()}
+              className="col-span-2 flex items-center justify-center gap-1.5 rounded-md border border-pink-500/50 bg-pink-500/15 px-2.5 py-2 text-[11px] font-bold text-pink-200 transition hover:bg-pink-500/25"
+            >
+              💐 Tes Gift Buket
             </button>
             <button
               type="button"

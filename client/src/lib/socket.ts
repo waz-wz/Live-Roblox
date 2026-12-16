@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import { playSfx, stopActiveChaosSfx, unlockAudioEngine } from '../audio/sfxEngine';
+import { playSfx, stopActiveChaosSfx, unlockAudioEngine, playBouquetSparkle, playSaltoFlip } from '../audio/sfxEngine';
 import {
   getCurrentTtsGeneration,
   playHrdVoiceTestPreview,
@@ -17,6 +17,8 @@ import {
 import { WALK_IN_MS, pathLength } from '../scene/walkPaths';
 import { useGameStore } from '../store/gameStore';
 import type {
+  BouquetPlayPayload,
+  BouquetQueuedPayload,
   ChaosEventType,
   ChaosPlayPayload,
   FollowNotificationPayload,
@@ -162,6 +164,10 @@ export function emitTestSpillAib(username?: string): void {
     username: username || 'cepu_scbd',
     giftName: 'TikTok',
   });
+}
+
+export function emitTestBouquet(): void {
+  socket.emit('control:trigger_bouquet');
 }
 
 export function emitHrdRage(): void {
@@ -959,6 +965,111 @@ async function runSequentialSpill(payload: SpillPlayPayload): Promise<void> {
   }
 }
 
+let activeBouquetId: string | null = null;
+
+async function runSequentialBouquet(payload: BouquetPlayPayload): Promise<void> {
+  if (activeBouquetId === payload.id) return;
+  const { runId: myRunId, signal } = startExclusiveSequencerRun();
+  activeBouquetId = payload.id;
+  activePlayingTurnId = null;
+  activeBreakId = null;
+  activeChaosId = null;
+  const gen = getCurrentTtsGeneration();
+  const store = useGameStore.getState();
+  const audioOn = store.audioUnlocked;
+  store.setSequencerBusy(true);
+
+  // Set bouquet visual state (banner phase: HRD sits, blush + heart particles start)
+  store.setBouquetVisual({
+    id: payload.id,
+    sender: payload.sender,
+    replyText: payload.replyText,
+    audioBase64: payload.replyAudioBase64, // use reply audio for subtitle sync
+    phase: 'banner',
+    startedAtMs: Date.now(),
+    phaseStartedAtMs: Date.now(),
+    patienceAfter: payload.patienceAfter,
+  });
+
+  try {
+    // Phase 1: Intercom bell + Announcement TTS (office intercom style)
+    void playSfx('spill_dingdong', audioOn); // intercom bell
+    if (payload.announcementAudioBase64) {
+      store.setDialogueBanner({
+        speaker: 'HRD',
+        username: 'SYSTEM',
+        text: payload.announcementText,
+        jobTitle: '📢 PENGUMUMAN KANTOR',
+      });
+      await speakClipSequentially({
+        text: payload.announcementText,
+        audioBase64: payload.announcementAudioBase64,
+        role: 'HRD',
+        audioUnlocked: audioOn,
+        generation: gen,
+        signal,
+      });
+      if (!isRunActive(myRunId, signal)) return;
+      store.setDialogueBanner(null);
+    }
+
+    // Phase 2: Sparkle SFX + HRD shy reply TTS (Audio 2) — THIS STARTS PARALLEL WITH 3D CHOREOGRAPHY
+    void playBouquetSparkle(audioOn);
+    store.setDialogueBanner({
+      speaker: 'HRD',
+      username: 'BU HRD',
+      text: payload.replyText,
+      jobTitle: '💐 SALTING SHY',
+    });
+
+    // Start 3D choreography phase IMMEDIATELY (parallel with Audio 2)
+    store.setBouquetPhase('running');
+
+    // Run Audio 2 and wait for 3D choreography in parallel
+    // 3D timeline total = 5.4s (run 3.2 + salto 1.1 + return 1.1)
+    const choreographyPromise = waitMs(5400, gen, signal);
+    const audio2Promise = speakClipSequentially({
+      text: payload.replyText,
+      audioBase64: payload.replyAudioBase64,
+      role: 'HRD',
+      audioUnlocked: audioOn,
+      generation: gen,
+      signal,
+    });
+
+    // Wait for BOTH to complete (with timeout safety)
+    const [, audio2Ok] = await Promise.all([
+      choreographyPromise,
+      audio2Promise,
+    ]);
+
+    if (!isRunActive(myRunId, signal)) return;
+    store.setDialogueBanner(null);
+
+    // Phase: Land, place bouquet on desk corner, visible 30s
+    // Timer 30s jalan independen non-blocking di background — jangan blokir sequencer.
+    store.setBouquetPhase('desk');
+    void (async () => {
+      await waitMs(30000, gen, signal);
+      if (!isRunActive(myRunId, signal)) return;
+      const st = useGameStore.getState();
+      if (st.bouquetVisual && st.bouquetVisual.phase === 'desk') {
+        store.setBouquetVisual(null);
+        store.setSequencerBusy(false);
+      }
+    })();
+
+    // Tutup subtitle, normalkan kamera, kirim ACK segera tanpa jeda 1.5s bengong
+    store.setSequencerBusy(false);
+    activeBouquetId = null;
+    socket.emit('bouquet:completed', { id: payload.id });
+  } finally {
+    if (myRunId === currentRunId) {
+      useGameStore.getState().setSequencerBusy(false);
+    }
+  }
+}
+
 export function useGameSocket(): void {
   const syncFromServer = useGameStore((s) => s.syncFromServer);
   const setSocketConnected = useGameStore((s) => s.setSocketConnected);
@@ -1063,6 +1174,22 @@ export function useGameSocket(): void {
     const onSpillPlay = (payload: SpillPlayPayload) => {
       void runSequentialSpill(payload);
     };
+    const onBouquetQueued = (payload: BouquetQueuedPayload) => {
+      const store = useGameStore.getState();
+      store.setBouquetVisual({
+        id: payload.id,
+        sender: payload.sender,
+        replyText: '',
+        audioBase64: null,
+        phase: 'idle',
+        startedAtMs: Date.now(),
+        phaseStartedAtMs: Date.now(),
+        patienceAfter: store.hrdPatience,
+      });
+    };
+    const onBouquetPlay = (payload: BouquetPlayPayload) => {
+      void runSequentialBouquet(payload);
+    };
     const onFollowNew = (payload: FollowNotificationPayload) => {
       useGameStore.getState().enqueueFollowEvent(payload);
     };
@@ -1080,6 +1207,8 @@ export function useGameSocket(): void {
     socket.on('follow:new', onFollowNew);
     socket.on('spill:queued', onSpillQueued);
     socket.on('spill:play', onSpillPlay);
+    socket.on('bouquet:queued', onBouquetQueued);
+    socket.on('bouquet:play', onBouquetPlay);
 
     return () => {
       socket.off('connect', onConnect);

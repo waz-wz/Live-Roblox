@@ -17,7 +17,8 @@ export type GiftActionType =
   | 'KOPI'
   | 'ORDAL'
   | 'SPILL_AIB'
-  | 'PHK_MASSAL';
+  | 'PHK_MASSAL'
+  | 'BOUQUET_SALTING';
 
 export type AiDecisionSource =
   | 'custom_llm'
@@ -129,6 +130,26 @@ export interface SpillPlayPayload {
 
 export interface SpillAckPayload {
   spillId: string;
+}
+
+export interface BouquetQueuedPayload {
+  id: string;
+  sender: string;
+  queueCount: number;
+}
+
+export interface BouquetPlayPayload {
+  id: string;
+  sender: string;
+  replyText: string;
+  announcementText: string;
+  announcementAudioBase64: string | null;
+  replyAudioBase64: string | null;
+  patienceAfter: number;
+}
+
+export interface BouquetAckPayload {
+  id: string;
 }
 
 export interface FollowerNpcSlot {
