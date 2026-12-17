@@ -22,7 +22,10 @@ export type CharacterAnimation =
   | 'hrd_double_slam'
   | 'hrd_sigh'
   | 'hrd_grab_drink'
-  | 'hrd_chill';
+  | 'hrd_chill'
+  | 'hrd_bouquet_shock'
+  | 'hrd_bouquet_thanks'
+  | 'hrd_bouquet_kiss';
 
 export type LanyardTheme = 'green' | 'blue_gold';
 
@@ -51,6 +54,10 @@ export interface BlockyCharacterProps {
   isSpeaking?: boolean;
   /** Gender resolved by server (`'male' | 'female'`). */
   gender?: ApplicantGender;
+  /** Jalan gembira jingkrak-jingkrak untuk karyawan yang DITERIMA (ACCEPTED / HIRED / ORDAL). */
+  happyWalk?: boolean;
+  /** Blush rona pipi merah muda saat Bu HRD salting menerima gift buket. */
+  hasBlush?: boolean;
 }
 
 type VisualGender = ApplicantGender;
@@ -205,6 +212,7 @@ const GEO = {
   cigPaper: new THREE.BoxGeometry(0.03, 0.03, 0.12),
   cigEmber: new THREE.BoxGeometry(0.032, 0.032, 0.022),
   head: new THREE.BoxGeometry(0.46, 0.46, 0.46),
+  blush: new THREE.SphereGeometry(0.056, 10, 8),
   // Hair & Headwear shared geometries
   hairCap: new THREE.BoxGeometry(0.49, 0.13, 0.49),
   hairPartMain: new THREE.BoxGeometry(0.33, 0.15, 0.5),
@@ -244,6 +252,15 @@ function batikMat(base: string, ink: string): THREE.MeshStandardMaterial {
   }
   return mat;
 }
+
+const BLUSH_MAT = new THREE.MeshStandardMaterial({
+  color: '#ff4d94',
+  emissive: '#ff3b8d',
+  emissiveIntensity: 0.45,
+  roughness: 0.4,
+  transparent: true,
+  opacity: 0.88,
+});
 
 const HIP_Y = 0.56;
 const SHOULDER_Y = 0.54;
@@ -618,6 +635,8 @@ export function BlockyCharacter({
   appearanceSeed,
   isSpeaking = false,
   gender,
+  happyWalk = false,
+  hasBlush = false,
 }: BlockyCharacterProps) {
   const rootRef = useRef<THREE.Group>(null);
   const torsoRef = useRef<THREE.Group>(null);
@@ -628,6 +647,8 @@ export function BlockyCharacter({
   const leftLegRef = useRef<THREE.Group>(null);
   const rightLegRef = useRef<THREE.Group>(null);
   const slamProgressRef = useRef(0);
+  const kissStartRef = useRef<number | null>(null);
+  const shockStartRef = useRef<number | null>(null);
   const blinkRef = useRef({ next: nextBlinkDelay(), closedUntil: 0, closed: false });
 
   const look = useMemo<CharacterLook>(() => {
@@ -897,7 +918,10 @@ export function BlockyCharacter({
         animation === 'hrd_idle' ||
         animation === 'hrd_slam' ||
         animation === 'hrd_double_slam' ||
-        animation === 'hrd_sigh';
+        animation === 'hrd_sigh' ||
+        animation === 'hrd_bouquet_shock' ||
+        animation === 'hrd_bouquet_thanks' ||
+        animation === 'hrd_bouquet_kiss';
 
       if (isSeatedPose) {
         // Seated disco groove: energetic head nod, shoulder roll/shimmy & alternating disco hands up
@@ -947,21 +971,37 @@ export function BlockyCharacter({
     }
 
     if (animation === 'walk') {
-      // Rhythmic blocky walk: legs swing opposite to arms; if carrying coffee cup, right arm holds it steady
-      const stepPhase = t * 9.5;
-      const stride = Math.sin(stepPhase);
-      lLeg.rotation.set(stride * 0.62, 0, 0);
-      rLeg.rotation.set(-stride * 0.62, 0, 0);
-      lArm.rotation.set(-stride * 0.52, 0, 0.07);
-      if (hasCoffeeCup) {
-        rArm.rotation.set(-0.78 + stride * 0.1, -0.15, -0.08);
+      if (happyWalk) {
+        // Jalan gembira jingkrak-jingkrak untuk karyawan yang DITERIMA (ACCEPTED / HIRED / ORDAL)
+        const hopPhase = t * 8.5;
+        const hopY = Math.abs(Math.sin(hopPhase)) * 0.35; // 0 = tepat menapak lantai (baseFloorY)
+        const legSwing = Math.sin(hopPhase) * 0.65;       // selaras ritme loncatan
+        const armWave = Math.sin(t * 10) * 0.22;          // lambaian ceria ringan
+        const bodySway = Math.sin(t * 6) * 0.08;          // goyangan kiri-kanan tipis
+        root.position.y = position[1] + hopY;             // tidak melayang / tenggelam
+        lLeg.rotation.set(legSwing, 0, 0);
+        rLeg.rotation.set(-legSwing, 0, 0);
+        lArm.rotation.set(-2.8, 0, 0.3 + armWave);        // kedua tangan di atas kepala (V)
+        rArm.rotation.set(-2.8, 0, -0.3 - armWave);
+        torso.rotation.set(0, 0, bodySway);
+        head.rotation.set(0, 0, bodySway * 0.5);
       } else {
-        rArm.rotation.set(stride * 0.52, 0, -0.07);
+        // Rhythmic blocky walk: legs swing opposite to arms; if carrying coffee cup, right arm holds it steady
+        const stepPhase = t * 9.5;
+        const stride = Math.sin(stepPhase);
+        lLeg.rotation.set(stride * 0.62, 0, 0);
+        rLeg.rotation.set(-stride * 0.62, 0, 0);
+        lArm.rotation.set(-stride * 0.52, 0, 0.07);
+        if (hasCoffeeCup) {
+          rArm.rotation.set(-0.78 + stride * 0.1, -0.15, -0.08);
+        } else {
+          rArm.rotation.set(stride * 0.52, 0, -0.07);
+        }
+        root.position.y = position[1] + Math.abs(Math.cos(stepPhase)) * 0.05;
+        torso.rotation.set(0.06, stride * 0.07, 0);
+        head.rotation.y = -stride * 0.05;
+        head.rotation.x = -0.03;
       }
-      root.position.y = position[1] + Math.abs(Math.cos(stepPhase)) * 0.05;
-      torso.rotation.set(0.06, stride * 0.07, 0);
-      head.rotation.y = -stride * 0.05;
-      head.rotation.x = -0.03;
     } else if (animation === 'typing') {
       lLeg.rotation.set(-1.42, 0, 0);
       rLeg.rotation.set(-1.42, 0, 0);
@@ -1088,7 +1128,70 @@ export function BlockyCharacter({
       torso.rotation.y = Math.sin(now * 0.8) * 0.08;
       head.rotation.x = -0.06 - sip * 0.18 - puff * 0.08;
       head.rotation.y = Math.sin(now * 0.65) * 0.16;
+    } else if (animation === 'hrd_bouquet_shock') {
+      // Fase Terkejut (Salting): tetap duduk di kursi, badan terperanjat/mundur tipis, kedua tangan di dekat dada/pipi
+      kissStartRef.current = null;
+      if (shockStartRef.current === null) {
+        shockStartRef.current = now;
+      }
+      const elapsed = Math.max(0, now - shockStartRef.current);
+      const pop = elapsed < 0.36 ? Math.sin((elapsed / 0.36) * Math.PI) : 0;
+      const shySway = Math.sin(now * 4.2);
+      lLeg.rotation.set(-1.42, 0, 0);
+      rLeg.rotation.set(-1.42, 0, 0);
+      root.position.y = position[1] + pop * 0.07;
+      torso.rotation.set(-0.14 - pop * 0.08, shySway * 0.07, -shySway * 0.04);
+      lArm.rotation.set(-1.76 - pop * 0.14 + Math.sin(now * 7.5) * 0.04, 0.52, 0.08);
+      rArm.rotation.set(-1.76 - pop * 0.14 - Math.sin(now * 7.5) * 0.04, -0.52, -0.08);
+      head.rotation.set(-0.08 - pop * 0.06, shySway * 0.06, 0.11 * Math.sin(now * 3.6));
+    } else if (animation === 'hrd_bouquet_thanks') {
+      // Fase Ucapan Terima Kasih: mengangguk ramah sambil berbicara lembut, kedua tangan hangat di depan dada
+      shockStartRef.current = null;
+      kissStartRef.current = null;
+      const nod = Math.sin(now * 5.2);
+      const gentleSway = Math.sin(now * 2.6);
+      lLeg.rotation.set(-1.42, 0, 0);
+      rLeg.rotation.set(-1.42, 0, 0);
+      torso.rotation.set(0.06 + Math.max(0, nod) * 0.05, gentleSway * 0.06, gentleSway * 0.03);
+      lArm.rotation.set(-1.38 + Math.sin(now * 4.8) * 0.08, 0.44, 0.06);
+      rArm.rotation.set(-1.38 - Math.sin(now * 4.8) * 0.08, -0.44, -0.06);
+      head.rotation.set(0.11 + nod * 0.1 + talkNod, gentleSway * 0.08, gentleSway * 0.07);
+    } else if (animation === 'hrd_bouquet_kiss') {
+      // Fase Kecupan Manis (Flying Kiss): tangan kanan menyentuh bibir lalu diarahkan ke depan kamera dengan anggukan manis
+      shockStartRef.current = null;
+      if (kissStartRef.current === null) {
+        kissStartRef.current = now;
+      }
+      const elapsed = Math.max(0, now - kissStartRef.current);
+      lLeg.rotation.set(-1.42, 0, 0);
+      rLeg.rotation.set(-1.42, 0, 0);
+      lArm.rotation.set(-1.18, 0.36, 0.08);
+
+      if (elapsed < 0.38) {
+        const u = elapsed / 0.38;
+        const ease = 1 - Math.pow(1 - u, 3);
+        rArm.rotation.set(
+          -1.38 + (-1.92 - -1.38) * ease,
+          -0.44 + (-0.72 - -0.44) * ease,
+          -0.06
+        );
+        torso.rotation.set(-0.04 * ease, -0.04 * ease, 0);
+        head.rotation.set(-0.07 * ease, 0, -0.09 * ease);
+      } else {
+        const blowT = Math.min(1, (elapsed - 0.38) / 0.62);
+        const ease = 1 - Math.pow(1 - blowT, 3);
+        const nodArc = Math.sin(Math.min(1, (elapsed - 0.38) / 0.58) * Math.PI);
+        rArm.rotation.set(
+          -1.92 + (-1.52 - -1.92) * ease,
+          -0.72 + (-0.1 - -0.72) * ease,
+          -0.06 - 0.08 * ease
+        );
+        torso.rotation.set(0.1 * nodArc, 0.04 * ease, 0.03 * ease);
+        head.rotation.set(0.18 * nodArc, 0.04 * ease, 0.08 * (1 - ease));
+      }
     } else {
+      shockStartRef.current = null;
+      kissStartRef.current = null;
       lLeg.rotation.set(0, 0, 0);
       rLeg.rotation.set(0, 0, 0);
       lArm.rotation.set(Math.sin(t * 2) * 0.06, 0, 0.06);
@@ -1104,17 +1207,18 @@ export function BlockyCharacter({
   return (
     <group ref={rootRef} position={position} rotation={rotation} scale={scale}>
       <group ref={leftLegRef} position={[-0.14, HIP_Y, 0]}>
-        <mesh position={[0, -0.28, 0]} geometry={GEO.leg} material={mats.pants} />
-        <mesh position={[0, -0.53, 0.03]} geometry={GEO.shoe} material={mats.shoe} />
+        <mesh castShadow position={[0, -0.28, 0]} geometry={GEO.leg} material={mats.pants} />
+        <mesh castShadow position={[0, -0.53, 0.03]} geometry={GEO.shoe} material={mats.shoe} />
       </group>
       <group ref={rightLegRef} position={[0.14, HIP_Y, 0]}>
-        <mesh position={[0, -0.28, 0]} geometry={GEO.leg} material={mats.pants} />
-        <mesh position={[0, -0.53, 0.03]} geometry={GEO.shoe} material={mats.shoe} />
+        <mesh castShadow position={[0, -0.28, 0]} geometry={GEO.leg} material={mats.pants} />
+        <mesh castShadow position={[0, -0.53, 0.03]} geometry={GEO.shoe} material={mats.shoe} />
       </group>
 
       <group ref={torsoRef} position={[0, HIP_Y, 0]}>
         <mesh
           ref={torsoMeshRef}
+          castShadow
           position={[0, 0.29, 0]}
           geometry={GEO.torso}
           material={mats.body}
@@ -1122,7 +1226,7 @@ export function BlockyCharacter({
         <CharacterOutfit look={look} isHrd={isHrd} hasLanyard={hasLanyard} mats={mats} />
 
         <group ref={leftArmRef} position={[-0.39, SHOULDER_Y, 0]}>
-          <mesh position={[0, -0.22, 0]} geometry={GEO.arm} material={mats.sleeve} />
+          <mesh castShadow position={[0, -0.22, 0]} geometry={GEO.arm} material={mats.sleeve} />
           {isOjolSleeve && (
             <mesh position={[0, -0.38, 0]} geometry={GEO.cuff} material={mats.ojolBlack} />
           )}
@@ -1136,7 +1240,7 @@ export function BlockyCharacter({
           )}
         </group>
         <group ref={rightArmRef} position={[0.39, SHOULDER_Y, 0]}>
-          <mesh position={[0, -0.22, 0]} geometry={GEO.arm} material={mats.sleeve} />
+          <mesh castShadow position={[0, -0.22, 0]} geometry={GEO.arm} material={mats.sleeve} />
           {isOjolSleeve && (
             <mesh position={[0, -0.38, 0]} geometry={GEO.cuff} material={mats.ojolBlack} />
           )}
@@ -1158,8 +1262,24 @@ export function BlockyCharacter({
         </group>
 
         <group ref={headRef} position={[0, HEAD_CENTER_Y, 0]}>
-          <mesh geometry={GEO.head} material={headMaterials} />
+          <mesh castShadow geometry={GEO.head} material={headMaterials} />
           <CharacterHair look={look} isHrd={isHrd} mats={mats} />
+          {hasBlush && (
+            <group>
+              <mesh
+                position={[-0.142, -0.042, 0.232]}
+                scale={[0.82, 0.56, 0.22]}
+                geometry={GEO.blush}
+                material={BLUSH_MAT}
+              />
+              <mesh
+                position={[0.142, -0.042, 0.232]}
+                scale={[0.82, 0.56, 0.22]}
+                geometry={GEO.blush}
+                material={BLUSH_MAT}
+              />
+            </group>
+          )}
         </group>
       </group>
     </group>

@@ -24,8 +24,13 @@ import {
   pickRandomBreakReturnLine,
 } from '../config/hrdBreak.js';
 import {
+  buildSpillAibIntercomNarration,
+  pickAntiRepeatSpillAibTemplate,
+} from '../config/spillAib.js';
+import {
   type AiDecisionSource,
   evaluateApplicantWithAi,
+  generateLocalFallback,
   isRejectOutcome,
   onLlmConfigChanged,
 } from '../services/hrdAiService.js';
@@ -49,12 +54,18 @@ import type {
   HrdBreakPlayPayload,
   HrdBreakShortenPayload,
   InputMode,
+  PendingSpillAibItem,
+  PrefetchedAudioData,
+  PrefetchedDecisionData,
+  PrefetchedTurnBundle,
   RejectOutcomeType,
   ServerGameState,
   SimCommentPayload,
   SimFollowPayload,
   SimGiftPayload,
   SimOutcomePayload,
+  SpillPlayPayload,
+  SpillQueuedPayload,
   StageFxEvent,
   StageFxType,
   TurnOutcomeType,
@@ -81,6 +92,7 @@ const DEFAULT_LIKE_TARGET = 1000;
 const MIN_LIKE_TARGET = 10;
 const MAX_LIKE_TARGET = 100_000;
 const CHAOS_FAILSAFE_TIMEOUT_MS = 12_000;
+const SPILL_AIB_SAFETY_TIMEOUT_MS = 25_000;
 const CHAOS_EVENT_OPTIONS: readonly ChaosEventType[] = [
   'DISCO_PULANG',
   'BONUS_RAIN',
@@ -145,6 +157,8 @@ interface BroadcasterCallbacks {
   emitChaosPlay: (payload: ChaosPlayPayload) => void;
   emitChaosAbort: (reason: string) => void;
   emitFollowNew: (payload: FollowNotificationPayload) => void;
+  emitSpillQueued: (payload: SpillQueuedPayload) => void;
+  emitSpillPlay: (payload: SpillPlayPayload) => void;
   emitBouquetQueued: (payload: BouquetQueuedPayload) => void;
   emitBouquetPlay: (payload: BouquetPlayPayload) => void;
 }
@@ -162,31 +176,18 @@ interface InternalTurnContext {
   safetyTimer: ReturnType<typeof setTimeout> | null;
 }
 
-interface PreparedTurnData {
-  cacheKey: string;
-  outcome: TurnOutcomeType;
-  jobTitle: string;
-  hrdReply: string;
-  patienceDelta: number;
-  aiSource: AiDecisionSource;
-  usedKindHrdBuff: boolean;
-  applicantSpokenText: string;
-  applicantAudioBase64: string | null;
-  hrdAudioBase64: string | null;
-  bypassLogMessage?: string;
-}
-
-interface PrefetchEntry {
-  itemId: string;
-  cacheKey: string;
-  promise: Promise<PreparedTurnData>;
-  resolved: PreparedTurnData | null;
-}
+/** Konfigurasi Continuous Background Prefetch Worker (Dapur Masak di Belakang Layar) */
+const MAX_PREFETCH_BUFFER = 3;
+const MAX_PREFETCH_CONCURRENCY = 2;
+/** Batas indeks antrean maksimal yang tetap menyimpan buffer audio TTS jika tersalip banyak VIP */
+const MAX_RETAINED_PREFETCH_INDEX = 6;
 
 const gifterTotals = new Map<string, number>();
 const userAvatars = new Map<string, string>();
 const lastAcceptedCommentAtByUser = new Map<string, number>();
-const prefetchCache = new Map<string, PrefetchEntry>();
+let inFlightPrefetchCount = 0;
+let activeStageLlmPrepCount = 0;
+let prefetchEpoch = 0;
 /** Memory store username follower (normalized lowercase), dibatasi maks 2.000 entri terakhir */
 const followerUsersSet = new Set<string>();
 /** Deduplikasi 5 menit agar 1 user yang spam follow/unfollow tidak memicu notifikasi berulang */
@@ -197,15 +198,18 @@ let spamSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let engagementSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let breakSafetyTimer: ReturnType<typeof setTimeout> | null = null;
 let chaosSafetyTimer: ReturnType<typeof setTimeout> | null = null;
+let spillSafetyTimer: ReturnType<typeof setTimeout> | null = null;
 let clientReconnectStartTimer: ReturnType<typeof setTimeout> | null = null;
 let callbacks: BroadcasterCallbacks | null = null;
 let currentTurn: InternalTurnContext | null = null;
 let isProcessingTurn = false;
 let isHrdBreakActive = false;
 let isChaosActive = false;
+let isSpillAibActive = false;
 let activeTurnToken: string | null = null;
 let activeBreakToken: string | null = null;
 let activeChaosToken: string | null = null;
+let activeSpillToken: string | null = null;
 let lastChaosEventType: ChaosEventType | null = null;
 let buffReservedByTurnId: string | null = null;
 let manualBreakRequested = false;
@@ -249,6 +253,7 @@ const state: ServerGameState = {
   spillQueued: false,
   pendingSpillCount: 0,
   pendingSpillSender: null,
+  pendingSpillAibs: [],
   activeSpill: null,
   cubicleEmployees: Array.from({ length: CUBICLE_SLOTS }, () => null),
   internEmployees: Array.from({ length: INTERN_SLOTS }, () => null),
@@ -268,14 +273,18 @@ const state: ServerGameState = {
 }; // bouquet sync appended below in getState()
 
 // Saat operator melakukan hot-swap konfigurasi LLM dari panel, bersihkan hasil prefetch
-// yang sebelumnya memakai local_fallback agar antrean berikutnya langsung merasakan otak AI baru.
+// yang sebelumnya memakai local_fallback atau failed agar antrean langsung merasakan otak AI baru.
 onLlmConfigChanged(() => {
-  for (const [id, entry] of prefetchCache.entries()) {
-    if (entry.resolved?.aiSource === 'local_fallback') {
-      prefetchCache.delete(id);
+  for (const item of state.queue) {
+    if (
+      item.prefetchStatus === 'failed' ||
+      (item.prefetchStatus === 'ready' &&
+        item.prefetchedDecision?.aiSource === 'local_fallback')
+    ) {
+      invalidateApplicantPrefetch(item);
     }
   }
-  triggerFrontQueuePrefetch();
+  pumpApplicantPrefetch();
 });
 
 export function configureGameBroadcaster(cb: BroadcasterCallbacks): void {
@@ -289,9 +298,13 @@ export function registerClientSocket(socketId: string): void {
   }
   clientReconnectStartTimer = setTimeout(() => {
     clientReconnectStartTimer = null;
-    if (!isProcessingTurn && !isHrdBreakActive && !isChaosActive) {
+    if (!isStageBusy()) {
       if (state.pendingChaosEvent) {
         startChaosEvent(state.pendingChaosEvent);
+      } else if (dispatchNextPendingSpillAib()) {
+        return;
+      } else if (dispatchNextPendingBouquet()) {
+        return;
       } else if (state.queue.length > 0) {
         void maybeStartNextTurn();
       }
@@ -334,6 +347,7 @@ export function unregisterClientSocket(socketId: string): void {
         buffReservedByTurnId = null;
       }
       if (currentTurn && !currentTurn.outcomeCommitted) {
+        clearApplicantPrefetchData(currentTurn.item);
         state.queue.unshift(currentTurn.item);
         sortQueueInPlace();
       }
@@ -343,6 +357,7 @@ export function unregisterClientSocket(socketId: string): void {
       isProcessingTurn = false;
       state.activeTurn = null;
       state.currentApplicant = null;
+      pumpApplicantPrefetch();
     }
 
     if (isHrdBreakActive || activeBreakToken !== null) {
@@ -358,7 +373,30 @@ export function unregisterClientSocket(socketId: string): void {
       isChaosActive = false;
       state.activeChaos = null;
     }
+
+    if (isSpillAibActive || activeSpillToken !== null) {
+      clearSpillSafetyTimer();
+      currentSpillContext = null;
+      activeSpillToken = null;
+      isSpillAibActive = false;
+      state.activeSpill = null;
+    }
   }
+}
+
+function isStageBusy(): boolean {
+  return (
+    isProcessingTurn ||
+    activeTurnToken !== null ||
+    isHrdBreakActive ||
+    activeBreakToken !== null ||
+    isChaosActive ||
+    activeChaosToken !== null ||
+    activeBouquet !== null ||
+    rageResetTimer !== null ||
+    isSpillAibActive ||
+    activeSpillToken !== null
+  );
 }
 
 // Cek jadwal istirahat berkala setiap 5 detik HANYA saat panggung benar-benar idle (tanpa memotong giliran aktif).
@@ -366,13 +404,10 @@ const breakIntervalTicker = setInterval(() => {
   if (
     callbacks &&
     connectedClientAudioMap.size > 0 &&
-    !isProcessingTurn &&
-    !isHrdBreakActive &&
-    !isChaosActive &&
-    activeTurnToken === null &&
-    activeBreakToken === null &&
-    activeChaosToken === null &&
+    !isStageBusy() &&
     state.pendingChaosEvent === null &&
+    state.pendingSpillAibs.length === 0 &&
+    bouquetQueue.length === 0 &&
     (manualBreakRequested || Date.now() >= nextScheduledBreakAtMs)
   ) {
     void maybeStartHrdBreak(manualBreakRequested ? 'manual' : 'scheduled');
@@ -598,6 +633,13 @@ function schedulePatienceReset(): void {
     state.hrdPatience = 100;
     appendLog('system', 'HRD tarik napas SCBD — kesabaran reset kembali ke 100%.');
     emitState();
+    if (!isStageBusy()) {
+      if (state.pendingChaosEvent) {
+        startChaosEvent(state.pendingChaosEvent);
+      } else if (!dispatchNextPendingSpillAib() && !dispatchNextPendingBouquet()) {
+        void maybeStartNextTurn();
+      }
+    }
   }, 1300);
 }
 
@@ -676,13 +718,34 @@ const REJECT_FX_META: Record<
   },
 };
 
+/**
+ * Buang referensi berat (base64 audio, decision internal, Promise) saat menyalin
+ * ApplicantItem ke payload Socket.IO agar state:sync tetap super ringan & JSON-clean.
+ */
+function sanitizeApplicantForBroadcast(item: ApplicantItem): ApplicantItem {
+  const {
+    prefetchedDecision: _decision,
+    prefetchedAudio: _audio,
+    prefetchPromise: _promise,
+    prefetchCacheKey: _cacheKey,
+    prefetchToken: _token,
+    ...publicFields
+  } = item;
+  return publicFields;
+}
+
 export function getState(): ServerGameState {
   return {
     ...state,
-    queue: [...state.queue],
+    queue: state.queue.map(sanitizeApplicantForBroadcast),
+    currentApplicant: state.currentApplicant
+      ? sanitizeApplicantForBroadcast(state.currentApplicant)
+      : null,
     activeTurn: state.activeTurn ? { ...state.activeTurn } : null,
     hrdBreak: state.hrdBreak ? { ...state.hrdBreak } : null,
     activeChaos: state.activeChaos ? { ...state.activeChaos } : null,
+    pendingSpillAibs: [...state.pendingSpillAibs],
+    activeSpill: state.activeSpill ? { ...state.activeSpill } : null,
     followerNpcs: [...state.followerNpcs],
     cubicleEmployees: [...state.cubicleEmployees],
     internEmployees: [...state.internEmployees],
@@ -930,6 +993,7 @@ function applyTurnOutcomeState(ctx: InternalTurnContext): void {
           avatarUrl:
             item.profilePictureUrl ?? userAvatars.get(item.username.toLowerCase()),
           totalCoins,
+          badgeLabel: `SULTAN PHK MASSAL • ${totalCoins} COINS`,
         };
 
         setFxEvent({
@@ -958,11 +1022,19 @@ function applyTurnOutcomeState(ctx: InternalTurnContext): void {
 }
 
 // ============================================================================
-// ZERO-DELAY PREFETCH PIPELINE (Item Antrean Index 0)
+// CONTINUOUS BACKGROUND PREFETCH WORKER (Dapur Masak di Belakang Layar)
 // ============================================================================
 
 function buildPrefetchKey(item: ApplicantItem, kindHrdBuff: boolean): string {
-  return `${item.id}::${item.comment}::${item.giftAction ?? ''}::buff=${kindHrdBuff ? '1' : '0'}`;
+  return [
+    item.id,
+    `p=${item.priority}`,
+    `ga=${item.giftAction ?? 'NONE'}`,
+    `rose=${item.isRoseSkip ? '1' : '0'}`,
+    `src=${item.source}`,
+    `buff=${kindHrdBuff ? '1' : '0'}`,
+    item.comment,
+  ].join('::');
 }
 
 function willApplicantEnterAiEvaluation(item: ApplicantItem): boolean {
@@ -973,7 +1045,7 @@ function willApplicantEnterAiEvaluation(item: ApplicantItem): boolean {
   ) {
     return false;
   }
-  if (item.source === 'comment') {
+  if (item.source === 'comment' && !item.giftAction) {
     const keywordEval = evaluateKeywordChatFilter(item.comment, {
       commitRejectHistory: false,
     });
@@ -984,27 +1056,83 @@ function willApplicantEnterAiEvaluation(item: ApplicantItem): boolean {
   return true;
 }
 
-function prunePrefetchCache(): void {
-  const activeQueueIds = new Set(state.queue.map((q) => q.id));
-  for (const cachedId of prefetchCache.keys()) {
-    if (!activeQueueIds.has(cachedId)) {
-      prefetchCache.delete(cachedId);
-    }
+/**
+ * Bersihkan hasil keputusan, buffer audio TTS, dan referensi Promise pada item pelamar
+ * agar memori langsung dibebaskan oleh Garbage Collector (anti memory-leak).
+ */
+function clearApplicantPrefetchData(item: ApplicantItem): void {
+  item.prefetchStatus = 'idle';
+  item.prefetchedDecision = undefined;
+  item.prefetchedAudio = undefined;
+  item.prefetchPromise = undefined;
+  item.prefetchCacheKey = undefined;
+  item.prefetchToken = undefined;
+}
+
+/**
+ * Invalidate cache prefetch item antrean ketika status/prioritas/gift berubah
+ * (misal naik jadi MAWAR / ORDAL atau mendapat Buff Hujan Bonus).
+ */
+function invalidateApplicantPrefetch(item: ApplicantItem): void {
+  clearApplicantPrefetchData(item);
+}
+
+function clearAllApplicantPrefetches(): void {
+  prefetchEpoch += 1;
+  for (const item of state.queue) {
+    clearApplicantPrefetchData(item);
   }
+}
+
+function buildEmergencyGalakFallbackBundle(
+  item: ApplicantItem,
+  cacheKey: string,
+  kindHrdBuff: boolean
+): PrefetchedTurnBundle {
+  const isChaosGift =
+    item.giftAction === 'SPILL_AIB' || item.giftAction === 'PHK_MASSAL';
+  const fallback = generateLocalFallback(
+    item.username,
+    item.comment,
+    item.giftAction,
+    true,
+    kindHrdBuff
+  );
+  return {
+    cacheKey,
+    decision: {
+      outcome: fallback.outcome,
+      jobTitle: fallback.job_title,
+      hrdReply: fallback.hrd_reply,
+      patienceDelta:
+        item.giftAction === 'KOPI'
+          ? Math.max(fallback.patience_delta, GIFT_ACTION_CONFIG.KOPI.patienceDelta)
+          : fallback.patience_delta,
+      aiSource: 'local_fallback',
+      usedKindHrdBuff: kindHrdBuff,
+      applicantSpokenText: isChaosGift
+        ? `Pengumuman gift dari ${item.username}. ${item.comment}`
+        : item.comment,
+    },
+    audio: {
+      applicantAudioBase64: null,
+      hrdAudioBase64: null,
+    },
+  };
 }
 
 async function prepareTurnDataForApplicant(
   item: ApplicantItem,
   referencePatience: number,
   kindHrdBuff = false
-): Promise<PreparedTurnData> {
+): Promise<PrefetchedTurnBundle> {
   const cacheKey = buildPrefetchKey(item, kindHrdBuff);
   const isChaosGift =
     item.giftAction === 'SPILL_AIB' || item.giftAction === 'PHK_MASSAL';
 
   let outcome: TurnOutcomeType = 'REJECTED_TRAPDOOR';
   let jobTitle = 'Kandidat SCBD';
-  let hrdReply = 'Maaf, kamu belum cocok kerja di kantor kami!';
+  let hrdReply = 'Hah?! Melamar kerja di SCBD kok tidak siap mental, keluar sana!';
   let patienceDelta = -5;
   let aiSource: AiDecisionSource = 'local_fallback';
   let usedKindHrdBuff = false;
@@ -1034,7 +1162,7 @@ async function prepareTurnDataForApplicant(
     const keywordEval = evaluateKeywordChatFilter(item.comment, {
       commitRejectHistory: true,
     });
-    if (item.source === 'comment' && keywordEval.bypassLlm) {
+    if (item.source === 'comment' && !item.giftAction && keywordEval.bypassLlm) {
       outcome = keywordEval.bypassOutcome ?? 'REJECTED_TRAPDOOR';
       jobTitle = keywordEval.bypassJobTitle ?? 'Gagal Seleksi ATS';
       hrdReply =
@@ -1067,7 +1195,7 @@ async function prepareTurnDataForApplicant(
     ? `Pengumuman gift dari ${item.username}. ${item.comment}`
     : item.comment;
 
-  // Sintesis Edge-TTS 2 suara secara paralel mengikuti gender pelamar vs Ibu HRD Galak
+  // Sintesis Edge-TTS 2 suara secara paralel di background mengikuti gender pelamar vs Ibu HRD Galak
   const hrdMood = outcomeToHrdMood(outcome);
   const [applicantAudioBase64, hrdAudioBase64] = await Promise.all([
     synthesizeEdgeTtsBase64(applicantSpokenText, 'APPLICANT', {
@@ -1080,8 +1208,7 @@ async function prepareTurnDataForApplicant(
     }),
   ]);
 
-  return {
-    cacheKey,
+  const decision: PrefetchedDecisionData = {
     outcome,
     jobTitle,
     hrdReply,
@@ -1089,105 +1216,172 @@ async function prepareTurnDataForApplicant(
     aiSource,
     usedKindHrdBuff,
     applicantSpokenText,
+    bypassLogMessage,
+  };
+
+  const audio: PrefetchedAudioData = {
     applicantAudioBase64,
     hrdAudioBase64,
-    bypassLogMessage,
+  };
+
+  return {
+    cacheKey,
+    decision,
+    audio,
   };
 }
 
-function getOrStartPrefetchForItem(
+function startBackgroundPrefetchTask(
   item: ApplicantItem,
+  expectedKey: string,
   referencePatience: number,
-  kindHrdBuff = false
-): PrefetchEntry {
-  const key = buildPrefetchKey(item, kindHrdBuff);
-  const existing = prefetchCache.get(item.id);
-  if (existing && existing.cacheKey === key) {
-    return existing;
-  }
-
-  const snapshot: ApplicantItem = { ...item };
-  const entry: PrefetchEntry = {
-    itemId: item.id,
-    cacheKey: key,
-    promise: Promise.resolve(null as unknown as PreparedTurnData),
-    resolved: null,
+  kindHrdBuff: boolean
+): void {
+  const taskToken = randomUUID();
+  const taskEpoch = prefetchEpoch;
+  const snapshot: ApplicantItem = {
+    ...item,
+    prefetchedDecision: undefined,
+    prefetchedAudio: undefined,
+    prefetchPromise: undefined,
   };
 
-  entry.promise = prepareTurnDataForApplicant(
+  item.prefetchStatus = 'pending';
+  item.prefetchCacheKey = expectedKey;
+  item.prefetchToken = taskToken;
+  item.prefetchedDecision = undefined;
+  item.prefetchedAudio = undefined;
+
+  inFlightPrefetchCount += 1;
+
+  const workPromise = prepareTurnDataForApplicant(
     snapshot,
     referencePatience,
     kindHrdBuff
   )
-    .then((result) => {
-      if (entry.cacheKey === key) {
-        entry.resolved = result;
+    .then((bundle) => {
+      if (taskEpoch === prefetchEpoch && item.prefetchToken === taskToken) {
+        item.prefetchedDecision = bundle.decision;
+        item.prefetchedAudio = bundle.audio;
+        item.prefetchStatus = 'ready';
       }
-      return result;
+      return bundle;
     })
     .catch((err) => {
-      console.warn(
-        `[PREFETCH] Gagal prefetch giliran @${snapshot.username}, akan fallback saat giliran tiba:`,
+      console.error(
+        `[PREFETCH-WORKER] Gagal memasak prefetch untuk @${snapshot.username}:`,
         err instanceof Error ? err.message : String(err)
       );
-      if (prefetchCache.get(item.id)?.cacheKey === key) {
-        prefetchCache.delete(item.id);
+      if (taskEpoch === prefetchEpoch && item.prefetchToken === taskToken) {
+        item.prefetchedDecision = undefined;
+        item.prefetchedAudio = undefined;
+        item.prefetchPromise = undefined;
+        item.prefetchStatus = 'failed';
       }
-      return {
-        cacheKey: key,
-        outcome: 'REJECTED_TRAPDOOR',
-        jobTitle: 'Gagal Seleksi ATS',
-        hrdReply:
-          'Berkas lamaranmu berantakan buat standar SCBD, silakan coba lagi nanti!',
-        patienceDelta: -5,
-        aiSource: 'local_fallback',
-        usedKindHrdBuff: kindHrdBuff,
-        applicantSpokenText: snapshot.comment,
-        applicantAudioBase64: null,
-        hrdAudioBase64: null,
-      };
+      throw err;
+    })
+    .finally(() => {
+      inFlightPrefetchCount = Math.max(0, inFlightPrefetchCount - 1);
+      // Segera lanjut masak pelamar berikutnya di top-3 begitu 1 slot worker kosong
+      queueMicrotask(() => {
+        pumpApplicantPrefetch();
+      });
     });
 
-  prefetchCache.set(item.id, entry);
-  prunePrefetchCache();
-  return entry;
+  // Cegah unhandledRejection bila promise ditolak ketika item belum dikonsumsi panggung
+  void workPromise.catch(() => {});
+  item.prefetchPromise = workPromise;
 }
 
 /**
- * Saat sebuah giliran aktif sudah masuk fase SPEAKING/OUTCOME di frontend, atau saat
- * HRD Break / Gacha Chaos sedang aktif, otomatis mulai prefetch LLM + Edge-TTS di background
- * untuk item antrean index 0 (`state.queue[0]`).
+ * Continuous Background Prefetch Worker Loop:
+ * - Berjalan terus secara independen di belakang layar tanpa peduli status panggung
+ *   (interview aktif, animasi outcome, spill_aib, buket bunga, HRD istirahat, chaos, PHK, maupun idle).
+ * - Bounded Buffer: hanya pre-generate maksimal 3 pelamar terdepan (`MAX_PREFETCH_BUFFER = 3`).
+ * - Concurrency Limit: maksimal 2 request berjalan bersamaan (`MAX_PREFETCH_CONCURRENCY = 2`).
+ * - Priority-Aware & Cache Invalidation: otomatis memasak ulang item yang berubah status/prioritasnya,
+ *   serta membersihkan buffer audio item yang terlempar jauh ke belakang agar hemat RAM.
  */
-function triggerFrontQueuePrefetch(): void {
-  const canPrefetchDuringTurn =
-    isProcessingTurn &&
-    activeTurnToken !== null &&
-    currentTurn !== null &&
-    state.activeTurn?.phase !== 'PREPARING';
-  const canPrefetchDuringBreak = isHrdBreakActive && activeBreakToken !== null;
-  const canPrefetchDuringChaos = isChaosActive && activeChaosToken !== null;
+export function pumpApplicantPrefetch(): void {
+  if (state.queue.length === 0) {
+    return;
+  }
 
-  if (
-    (!canPrefetchDuringTurn && !canPrefetchDuringBreak && !canPrefetchDuringChaos) ||
-    state.queue.length === 0
-  ) {
-    return;
+  // Lepas buffer audio base64 untuk item yang terdorong terlalu jauh ke belakang (> index 6) oleh banjir VIP
+  for (let i = MAX_RETAINED_PREFETCH_INDEX; i < state.queue.length; i += 1) {
+    const farItem = state.queue[i];
+    if (farItem && farItem.prefetchStatus === 'ready') {
+      clearApplicantPrefetchData(farItem);
+    }
   }
-  const frontItem = state.queue[0];
-  if (!frontItem) {
-    return;
-  }
+
   const projectedPatience =
     currentTurn && !currentTurn.outcomeCommitted
       ? clampPatience(state.hrdPatience + currentTurn.patienceDelta)
       : state.hrdPatience;
-  const frontWillUseBuff =
-    state.kindHrdBuffRemaining > 0 &&
-    buffReservedByTurnId === null &&
-    willApplicantEnterAiEvaluation(frontItem);
 
-  getOrStartPrefetchForItem(frontItem, projectedPatience, frontWillUseBuff);
+  let remainingUnreservedBuffs =
+    buffReservedByTurnId !== null
+      ? Math.max(0, state.kindHrdBuffRemaining - 1)
+      : state.kindHrdBuffRemaining;
+
+  // Batasi total konkurensi agar proxy LLM tidak kena HTTP 429
+  const maxBackgroundSlots =
+    activeStageLlmPrepCount > 0
+      ? Math.max(1, MAX_PREFETCH_CONCURRENCY - activeStageLlmPrepCount)
+      : MAX_PREFETCH_CONCURRENCY;
+
+  const frontWindowCount = Math.min(state.queue.length, MAX_PREFETCH_BUFFER);
+
+  for (let i = 0; i < frontWindowCount; i += 1) {
+    const item = state.queue[i];
+    if (!item) continue;
+
+    const itemWillUseBuff =
+      remainingUnreservedBuffs > 0 && willApplicantEnterAiEvaluation(item);
+    if (itemWillUseBuff) {
+      remainingUnreservedBuffs -= 1;
+    }
+
+    const expectedKey = buildPrefetchKey(item, itemWillUseBuff);
+
+    // Cache Invalidation otomatis jika status prioritas / giftAction / buff berubah
+    if (
+      item.prefetchStatus &&
+      item.prefetchStatus !== 'idle' &&
+      item.prefetchCacheKey !== expectedKey
+    ) {
+      invalidateApplicantPrefetch(item);
+    }
+
+    if (!item.prefetchStatus) {
+      item.prefetchStatus = 'idle';
+    }
+
+    if (item.prefetchStatus !== 'idle') {
+      continue;
+    }
+
+    if (inFlightPrefetchCount >= maxBackgroundSlots) {
+      break;
+    }
+
+    startBackgroundPrefetchTask(
+      item,
+      expectedKey,
+      projectedPatience,
+      itemWillUseBuff
+    );
+  }
 }
+
+// Safety heartbeat ringan di background agar worker selalu self-healing tanpa membebani CPU
+const prefetchHeartbeatTicker = setInterval(() => {
+  if (state.queue.length > 0) {
+    pumpApplicantPrefetch();
+  }
+}, 3000);
+prefetchHeartbeatTicker.unref?.();
 
 function clearChaosSafetyTimer(): void {
   if (chaosSafetyTimer) {
@@ -1249,8 +1443,7 @@ function startChaosEvent(
   } else if (chaosType === 'BONUS_RAIN') {
     state.kindHrdBuffRemaining = 1;
     buffReservedByTurnId = null;
-    // Bersihkan cache prefetch lama agar pelamar berikutnya dievaluasi AI memakai Buff HRD Baik!
-    prefetchCache.clear();
+    // Key prefetch berubah otomatis (buff=1) sehingga pelamar terdepan langsung dimasak ulang memakai Buff HRD Baik!
     appendLog(
       logType,
       `💸 GACHA CHAOS (${likeTargetSnapshot} LIKE): Hujan Bonus SCBD! Buff HRD Agak Baik aktif (1 pelamar).`
@@ -1290,7 +1483,7 @@ function startChaosEvent(
     likeTargetSnapshot,
   });
 
-  triggerFrontQueuePrefetch();
+  pumpApplicantPrefetch();
 }
 
 function queueOrStartChaosEvent(
@@ -1340,6 +1533,14 @@ export function handleChaosFinished(chaosId: string): ServerGameState {
 
   if (manualBreakRequested || Date.now() >= nextScheduledBreakAtMs) {
     void maybeStartHrdBreak(manualBreakRequested ? 'manual' : 'scheduled');
+    return getState();
+  }
+
+  if (dispatchNextPendingSpillAib()) {
+    return getState();
+  }
+
+  if (dispatchNextPendingBouquet()) {
     return getState();
   }
 
@@ -1475,7 +1676,7 @@ export function handleIncomingFollow(
   }
   if (upgradedExistingQueue) {
     sortQueueInPlace();
-    triggerFrontQueuePrefetch();
+    pumpApplicantPrefetch();
   }
   if (
     state.currentApplicant &&
@@ -1633,8 +1834,8 @@ async function maybeStartHrdBreak(
     returnAudioBase64,
   });
 
-  // Prefetch queue[0] selagi HRD rehat agar begitu duduk langsung siap
-  triggerFrontQueuePrefetch();
+  // Prefetch top-3 antrean selagi HRD rehat agar begitu duduk langsung siap
+  pumpApplicantPrefetch();
 }
 
 export function handleTriggerHrdBreak(): ServerGameState {
@@ -1687,6 +1888,14 @@ export function handleHrdBreakFinished(breakId: string): ServerGameState {
     return getState();
   }
 
+  if (dispatchNextPendingSpillAib()) {
+    return getState();
+  }
+
+  if (dispatchNextPendingBouquet()) {
+    return getState();
+  }
+
   void maybeStartNextTurn();
   return getState();
 }
@@ -1708,6 +1917,9 @@ function finalizeTurnAndAdvance(turnId: string): void {
   state.lastFxEvent = null;
   emitState();
 
+  // Pastikan dapur prefetch tetap terisi setiap kali satu pelamar selesai diproses
+  pumpApplicantPrefetch();
+
   // Eksekusi Gacha Chaos 1000 Like tepat setelah turn:completed diterima & sebelum pelamar berikutnya masuk!
   if (state.pendingChaosEvent) {
     startChaosEvent(state.pendingChaosEvent);
@@ -1720,18 +1932,23 @@ function finalizeTurnAndAdvance(turnId: string): void {
     return;
   }
 
+  if (dispatchNextPendingSpillAib()) {
+    return;
+  }
+
+  if (dispatchNextPendingBouquet()) {
+    return;
+  }
+
   void maybeStartNextTurn();
 }
 
 async function maybeStartNextTurn(): Promise<void> {
   if (
-    isProcessingTurn ||
-    isHrdBreakActive ||
-    isChaosActive ||
-    activeTurnToken !== null ||
-    activeBreakToken !== null ||
-    activeChaosToken !== null ||
+    isStageBusy() ||
     state.pendingChaosEvent !== null ||
+    state.pendingSpillAibs.length > 0 ||
+    bouquetQueue.length > 0 ||
     state.queue.length === 0 ||
     connectedClientAudioMap.size === 0
   ) {
@@ -1758,51 +1975,109 @@ async function maybeStartNextTurn(): Promise<void> {
   }
 
   const expectedCacheKey = buildPrefetchKey(nextItem, useKindBuff);
-  const cachedEntry = prefetchCache.get(nextItem.id);
-  prefetchCache.delete(nextItem.id);
-  prunePrefetchCache();
+  const itemPrefetchStatus = nextItem.prefetchStatus ?? 'idle';
+  const hasMatchingCacheKey = nextItem.prefetchCacheKey === expectedCacheKey;
+  const readyDecision =
+    itemPrefetchStatus === 'ready' &&
+    hasMatchingCacheKey &&
+    nextItem.prefetchedDecision
+      ? nextItem.prefetchedDecision
+      : null;
+  const readyAudio =
+    readyDecision && nextItem.prefetchedAudio ? nextItem.prefetchedAudio : null;
+  const inFlightPromise =
+    itemPrefetchStatus === 'pending' &&
+    hasMatchingCacheKey &&
+    nextItem.prefetchPromise
+      ? nextItem.prefetchPromise
+      : null;
+
+  // Segera bersihkan seluruh referensi buffer/promise dari objek pelamar yang sudah naik panggung
+  // agar memori langsung bebas (anti memory-leak) dan aman bila di-unshift ulang saat browser F5.
+  clearApplicantPrefetchData(nextItem);
+
+  // Karena 1 item baru saja bergeser keluar dari state.queue, segera dorong worker
+  // untuk mengisi slot top-3 antrean berikutnya di belakang layar!
+  const needsFreshStagePrep = !readyDecision && !inFlightPromise;
+  if (needsFreshStagePrep) {
+    activeStageLlmPrepCount += 1;
+  }
+  pumpApplicantPrefetch();
 
   // Jangan munculkan pelamar di kursi selama masih PREPARING (menunggu LLM/TTS)
   // agar WALKING_IN selalu berjalan mulus dan terkunci 100% berurutan saat turn:play dikirim.
   state.currentApplicant = null;
 
-  let prepared: PreparedTurnData;
+  let bundle: PrefetchedTurnBundle;
 
-  if (
-    cachedEntry &&
-    cachedEntry.cacheKey === expectedCacheKey &&
-    cachedEntry.resolved !== null
-  ) {
-    // ZERO-DELAY HIT: Respons LLM + Audio Edge-TTS sudah 100% siap di cache!
-    prepared = cachedEntry.resolved;
-  } else {
-    // Item pertama saat idle atau prefetch masih in-flight -> tampilkan status PREPARING singkat di panel
-    state.activeTurn = {
-      turnId,
-      phase: 'PREPARING',
-      username: nextItem.username,
-      shirtColor: nextItem.shirtColor,
-      gender: nextItem.gender,
-      appearanceSeed: nextItem.appearanceSeed,
-      profilePictureUrl: nextItem.profilePictureUrl,
-      isRoseSkip: nextItem.isRoseSkip,
-      isFollower: nextItem.isFollower,
-      hasKindHrdBuff: useKindBuff,
-      applicantText: nextItem.comment,
-      hrdText: 'HRD sedang membaca CV...',
-      jobTitle: 'Menilai Kandidat...',
-      giftAction: nextItem.giftAction,
-    };
-    emitState();
+  try {
+    if (readyDecision) {
+      // KONSUMSI INSTAN (0ms DELAY): Hasil LLM + Audio Edge-TTS sudah matang dari background worker!
+      bundle = {
+        cacheKey: expectedCacheKey,
+        decision: readyDecision,
+        audio: readyAudio ?? {
+          applicantAudioBase64: null,
+          hrdAudioBase64: null,
+        },
+      };
+    } else {
+      // Status masih 'pending' atau 'idle'/'failed' -> tampilkan fase PREPARING singkat di panel
+      state.activeTurn = {
+        turnId,
+        phase: 'PREPARING',
+        username: nextItem.username,
+        shirtColor: nextItem.shirtColor,
+        gender: nextItem.gender,
+        appearanceSeed: nextItem.appearanceSeed,
+        profilePictureUrl: nextItem.profilePictureUrl,
+        isRoseSkip: nextItem.isRoseSkip,
+        isFollower: nextItem.isFollower,
+        hasKindHrdBuff: useKindBuff,
+        applicantText: nextItem.comment,
+        hrdText: 'HRD sedang membaca CV...',
+        jobTitle: 'Menilai Kandidat...',
+        giftAction: nextItem.giftAction,
+      };
+      emitState();
 
-    prepared =
-      cachedEntry && cachedEntry.cacheKey === expectedCacheKey
-        ? await cachedEntry.promise
-        : await prepareTurnDataForApplicant(
+      if (inFlightPromise) {
+        // Status 'pending': tunggu prefetchPromise yang sedang jalan (TANPA request duplikat!)
+        try {
+          bundle = await inFlightPromise;
+        } catch {
+          bundle = await prepareTurnDataForApplicant(
             nextItem,
             state.hrdPatience,
             useKindBuff
+          ).catch(() =>
+            buildEmergencyGalakFallbackBundle(
+              nextItem,
+              expectedCacheKey,
+              useKindBuff
+            )
           );
+        }
+      } else {
+        // Status 'idle' / 'failed': jalankan pemanggilan normal dengan jaminan fallback galak aman
+        bundle = await prepareTurnDataForApplicant(
+          nextItem,
+          state.hrdPatience,
+          useKindBuff
+        ).catch(() =>
+          buildEmergencyGalakFallbackBundle(
+            nextItem,
+            expectedCacheKey,
+            useKindBuff
+          )
+        );
+      }
+    }
+  } finally {
+    if (needsFreshStagePrep) {
+      activeStageLlmPrepCount = Math.max(0, activeStageLlmPrepCount - 1);
+      pumpApplicantPrefetch();
+    }
   }
 
   // Jika turn di-skip / di-clear / semua tab tertutup saat menunggu persiapan, batalkan dengan bersih
@@ -1810,18 +2085,20 @@ async function maybeStartNextTurn(): Promise<void> {
     return;
   }
 
-  if (prepared.bypassLogMessage) {
-    appendLog('system', prepared.bypassLogMessage);
+  const { decision, audio } = bundle;
+
+  if (decision.bypassLogMessage) {
+    appendLog('system', decision.bypassLogMessage);
   }
 
   const turnCtx: InternalTurnContext = {
     turnId,
     item: nextItem,
-    outcome: prepared.outcome,
-    jobTitle: prepared.jobTitle,
-    hrdReply: prepared.hrdReply,
-    patienceDelta: prepared.patienceDelta,
-    aiSource: prepared.aiSource,
+    outcome: decision.outcome,
+    jobTitle: decision.jobTitle,
+    hrdReply: decision.hrdReply,
+    patienceDelta: decision.patienceDelta,
+    aiSource: decision.aiSource,
     usedKindHrdBuff: useKindBuff,
     outcomeCommitted: false,
     safetyTimer: null,
@@ -1842,7 +2119,9 @@ async function maybeStartNextTurn(): Promise<void> {
     finalizeTurnAndAdvance(turnId);
   }, TURN_FAILSAFE_TIMEOUT_MS);
 
-  const stageApplicant = isChaosGift ? null : nextItem;
+  const stageApplicant = isChaosGift
+    ? null
+    : sanitizeApplicantForBroadcast(nextItem);
   currentTurn = turnCtx;
   state.currentApplicant = stageApplicant;
   state.activeTurn = {
@@ -1856,11 +2135,11 @@ async function maybeStartNextTurn(): Promise<void> {
     isRoseSkip: nextItem.isRoseSkip,
     isFollower: nextItem.isFollower,
     hasKindHrdBuff: useKindBuff,
-    applicantText: prepared.applicantSpokenText,
-    hrdText: prepared.hrdReply,
-    jobTitle: prepared.jobTitle,
-    outcome: prepared.outcome,
-    aiSource: prepared.aiSource,
+    applicantText: decision.applicantSpokenText,
+    hrdText: decision.hrdReply,
+    jobTitle: decision.jobTitle,
+    outcome: decision.outcome,
+    aiSource: decision.aiSource,
     giftAction: nextItem.giftAction,
   };
 
@@ -1877,17 +2156,17 @@ async function maybeStartNextTurn(): Promise<void> {
     isRoseSkip: nextItem.isRoseSkip,
     isFollower: nextItem.isFollower,
     hasKindHrdBuff: useKindBuff,
-    applicantText: prepared.applicantSpokenText,
-    applicantAudioBase64: prepared.applicantAudioBase64,
-    hrdText: prepared.hrdReply,
-    hrdAudioBase64: prepared.hrdAudioBase64,
-    outcome: prepared.outcome,
-    jobTitle: prepared.jobTitle,
-    aiSource: prepared.aiSource,
+    applicantText: decision.applicantSpokenText,
+    applicantAudioBase64: audio.applicantAudioBase64,
+    hrdText: decision.hrdReply,
+    hrdAudioBase64: audio.hrdAudioBase64,
+    outcome: decision.outcome,
+    jobTitle: decision.jobTitle,
+    aiSource: decision.aiSource,
   });
 
-  // Segera mulai prefetch untuk antrean berikutnya (queue[0]) selagi giliran ini diputar di frontend!
-  triggerFrontQueuePrefetch();
+  // Pastikan background worker terus memasak top-3 antrean berikutnya selagi panggung berjalan!
+  pumpApplicantPrefetch();
 }
 
 export function handleTurnTriggerOutcome(turnId: string): ServerGameState {
@@ -1923,7 +2202,7 @@ function evictStaleRegularQueueItems(nowMs: number): number {
   state.queue = state.queue.filter((item) => {
     const isFreeRegular = item.source === 'comment' && !item.isRoseSkip;
     if (isFreeRegular && nowMs - item.joinedAt > REGULAR_QUEUE_STALE_MS) {
-      prefetchCache.delete(item.id);
+      clearApplicantPrefetchData(item);
       evicted += 1;
       return false;
     }
@@ -2028,6 +2307,7 @@ export function handleSimComment(
     source: 'comment',
     priority: isFollower ? FOLLOWER_COMMENT_PRIORITY : 0,
     joinedAt: now,
+    prefetchStatus: 'idle',
   };
 
   insertSortedByPriority(applicant);
@@ -2039,7 +2319,7 @@ export function handleSimComment(
   emitState();
 
   void maybeStartNextTurn();
-  triggerFrontQueuePrefetch();
+  pumpApplicantPrefetch();
   return getState();
 }
 
@@ -2136,6 +2416,9 @@ export async function handleSimGift(
         promoted.profilePictureUrl = sanitizeAvatarUrl(incomingAvatar);
       }
 
+      // Invalidate cache prefetch lama karena status & prioritas naik jadi VIP MAWAR
+      invalidateApplicantPrefetch(promoted);
+
       sortQueueInPlace();
       const rank = state.queue.findIndex((q) => q.id === promoted.id) + 1;
       appendLog(
@@ -2145,7 +2428,7 @@ export async function handleSimGift(
       emitState();
 
       void maybeStartNextTurn();
-      triggerFrontQueuePrefetch();
+      pumpApplicantPrefetch();
       return getState();
     }
 
@@ -2179,6 +2462,7 @@ export async function handleSimGift(
       coins: resolvedCoins,
       priority: rule.priority, // 250
       joinedAt: now,
+      prefetchStatus: 'idle',
     };
 
     insertSortedByPriority(vipApplicant);
@@ -2190,79 +2474,17 @@ export async function handleSimGift(
     emitState();
 
     void maybeStartNextTurn();
-    triggerFrontQueuePrefetch();
+    pumpApplicantPrefetch();
     return getState();
   }
 
   // ========================================================================
-  // GIFT SPILL_AIB SAAT GILIRAN / REHAT AKTIF -> OVERLAY VISUAL NON-BLOCKING!
-  // Tampil stiker/overlay & lempar 1 staf kubikel di background tanpa memotong
-  // audio, kamera, ataupun aksi interview yang sedang berbicara.
+  // GIFT SPILL_AIB (TikTok / Tes Spill Aib) -> ANTREAN FIFO + ACK ARSITEKTUR
+  // Jika panggung sibuk: masukkan ke pendingSpillAibs tanpa memicu FX banner.
+  // Jika panggung kosong: jalankan spill_aib penuh & kunci sampai ACK.
   // ========================================================================
-  if (
-    rule.action === 'SPILL_AIB' &&
-    (isProcessingTurn || isHrdBreakActive || isChaosActive)
-  ) {
-    state.hrdPatience = clampPatience(
-      state.hrdPatience + GIFT_ACTION_CONFIG.SPILL_AIB.patienceDelta
-    );
-
-    const settledOccupiedIndices = state.cubicleEmployees
-      .map((slot, index) =>
-        slot && now - slot.hiredAt >= WALK_TO_CUBICLE_BUFFER_MS ? index : -1
-      )
-      .filter((index) => index !== -1);
-    const allOccupiedIndices = state.cubicleEmployees
-      .map((slot, index) => (slot ? index : -1))
-      .filter((index) => index !== -1);
-    const candidateIndices =
-      settledOccupiedIndices.length > 0
-        ? settledOccupiedIndices
-        : allOccupiedIndices;
-
-    let ejectedActors: EjectedActorSnapshot[] = [];
-    if (candidateIndices.length > 0) {
-      const pickedIdx =
-        candidateIndices[Math.floor(Math.random() * candidateIndices.length)];
-      const victim = state.cubicleEmployees[pickedIdx];
-      if (victim) {
-        state.cubicleEmployees[pickedIdx] = null;
-        ejectedActors = [
-          {
-            id: victim.id,
-            username: victim.username,
-            shirtColor: victim.shirtColor,
-            gender: victim.gender,
-            appearanceSeed: victim.appearanceSeed,
-            profilePictureUrl: victim.profilePictureUrl,
-            role: 'cubicle',
-            slotIndex: pickedIdx,
-          },
-        ];
-      }
-    }
-
-    setFxEvent({
-      type: 'spill_aib',
-      triggeredBy: username,
-      ejectedActors,
-      nonBlocking: true,
-    });
-
-    if (state.hrdPatience <= 0) {
-      // Jangan memicu FX hrd_rage (sirene + camera shake) yang menabrak dialog aktif
-      state.hrdPatience = 0;
-      schedulePatienceReset();
-    }
-
-    appendLog(
-      'gift',
-      ejectedActors.length > 0
-        ? `SPILL AIB oleh @${username}! @${ejectedActors[0].username} kena SP3 instan (tanpa memotong interview)!`
-        : `SPILL AIB oleh @${username}! Kesabaran HRD turun menjadi ${state.hrdPatience}%.`
-    );
-    emitState();
-    return getState();
+  if (rule.action === 'SPILL_AIB') {
+    return enqueueSpillAibGift(username, customComment, incomingAvatar);
   }
 
   // ========================================================================
@@ -2302,6 +2524,7 @@ export async function handleSimGift(
     coins: resolvedCoins,
     priority: rule.priority,
     joinedAt: now,
+    prefetchStatus: 'idle',
   };
 
   insertSortedByPriority(applicant);
@@ -2339,7 +2562,348 @@ export async function handleSimGift(
   emitState();
 
   void maybeStartNextTurn();
-  triggerFrontQueuePrefetch();
+  pumpApplicantPrefetch();
+  return getState();
+}
+
+// ========================================================================
+// SPILL_AIB QUEUE + LOCK + ACK ARCHITECTURE
+// ========================================================================
+interface InternalSpillContext {
+  spillId: string;
+  senderUsername: string;
+  victimUsername: string;
+  isKarmaSelfEject: boolean;
+  aibHeadline: string;
+  victimActor: EjectedActorSnapshot;
+  pickedCubicleIndex: number | null;
+  ejectCommitted: boolean;
+}
+
+let currentSpillContext: InternalSpillContext | null = null;
+
+function clearSpillSafetyTimer(): void {
+  if (spillSafetyTimer) {
+    clearTimeout(spillSafetyTimer);
+    spillSafetyTimer = null;
+  }
+}
+
+function syncSpillQueueMeta(): void {
+  state.spillQueued = state.pendingSpillAibs.length > 0;
+  state.pendingSpillCount = state.pendingSpillAibs.length;
+  state.pendingSpillSender = state.pendingSpillAibs[0]?.senderUsername ?? null;
+}
+
+function enqueueSpillAibGift(
+  senderUsername: string,
+  customComment: string,
+  incomingAvatar?: string
+): ServerGameState {
+  const now = Date.now();
+  const id = randomUUID();
+  const userKey = senderUsername.toLowerCase();
+  const gender = resolveApplicantGender(senderUsername, customComment);
+  const appearanceSeed = createAppearanceSeed(id);
+  const shirtColor = pickShirtColor(appearanceSeed);
+  const profilePictureUrl = resolveUserProfilePicture(
+    senderUsername,
+    shirtColor,
+    incomingAvatar
+  );
+
+  const item: PendingSpillAibItem = {
+    id,
+    senderUsername,
+    shirtColor,
+    gender,
+    appearanceSeed,
+    profilePictureUrl,
+    timestamp: now,
+  };
+
+  if (isStageBusy() || connectedClientAudioMap.size === 0) {
+    state.pendingSpillAibs.push(item);
+    syncSpillQueueMeta();
+    appendLog(
+      'gift',
+      `SPILL AIB oleh @${senderUsername} masuk antrean FIFO (#${state.pendingSpillAibs.length}) menunggu panggung kosong.`
+    );
+    callbacks?.emitSpillQueued({
+      id: item.id,
+      senderUsername: item.senderUsername,
+      timestamp: item.timestamp,
+    });
+    emitState();
+    return getState();
+  }
+
+  void startSpillAib(item);
+  return getState();
+}
+
+function dispatchNextPendingSpillAib(): boolean {
+  if (
+    isStageBusy() ||
+    connectedClientAudioMap.size === 0 ||
+    state.pendingSpillAibs.length === 0
+  ) {
+    return false;
+  }
+
+  const next = state.pendingSpillAibs.shift();
+  if (!next) {
+    return false;
+  }
+  syncSpillQueueMeta();
+  void startSpillAib(next);
+  return true;
+}
+
+async function startSpillAib(item: PendingSpillAibItem): Promise<void> {
+  if (isStageBusy() || connectedClientAudioMap.size === 0) {
+    state.pendingSpillAibs.unshift(item);
+    syncSpillQueueMeta();
+    emitState();
+    return;
+  }
+
+  const spillId = item.id;
+  isSpillAibActive = true;
+  activeSpillToken = spillId;
+
+  const now = Date.now();
+  const settledOccupiedIndices = state.cubicleEmployees
+    .map((slot, index) =>
+      slot && now - slot.hiredAt >= WALK_TO_CUBICLE_BUFFER_MS ? index : -1
+    )
+    .filter((index) => index !== -1);
+  const allOccupiedIndices = state.cubicleEmployees
+    .map((slot, index) => (slot ? index : -1))
+    .filter((index) => index !== -1);
+  const candidateIndices =
+    settledOccupiedIndices.length > 0
+      ? settledOccupiedIndices
+      : allOccupiedIndices;
+
+  let isKarmaSelfEject = false;
+  let pickedCubicleIndex: number | null = null;
+  let victimUsername = item.senderUsername;
+  let victimActor: EjectedActorSnapshot = {
+    id: item.id,
+    username: item.senderUsername,
+    shirtColor: item.shirtColor,
+    gender: item.gender,
+    appearanceSeed: item.appearanceSeed,
+    profilePictureUrl: item.profilePictureUrl,
+    role: 'applicant',
+  };
+
+  if (candidateIndices.length > 0) {
+    const pickedIdx =
+      candidateIndices[Math.floor(Math.random() * candidateIndices.length)];
+    const victim = state.cubicleEmployees[pickedIdx];
+    if (victim) {
+      pickedCubicleIndex = pickedIdx;
+      victimUsername = victim.username;
+      victimActor = {
+        id: victim.id,
+        username: victim.username,
+        shirtColor: victim.shirtColor,
+        gender: victim.gender,
+        appearanceSeed: victim.appearanceSeed,
+        profilePictureUrl: victim.profilePictureUrl,
+        role: 'cubicle',
+        slotIndex: pickedIdx,
+      };
+    } else {
+      isKarmaSelfEject = true;
+    }
+  } else {
+    isKarmaSelfEject = true;
+  }
+
+  const template = pickAntiRepeatSpillAibTemplate();
+  const { displayText: hrdText, ttsText } = buildSpillAibIntercomNarration({
+    isKarmaSelfEject,
+    senderUsername: item.senderUsername,
+    victimUsername,
+    template,
+  });
+  const aibHeadline = template.headlineText;
+
+  let hrdAudioBase64: string | null = null;
+  try {
+    hrdAudioBase64 = await synthesizeEdgeTtsBase64(ttsText, 'ANNOUNCER', {});
+  } catch (err) {
+    console.warn('[SPILL_AIB] Edge-TTS interkom gagal, lanjut tanpa audio:', err);
+    hrdAudioBase64 = null;
+  }
+
+  // Pastikan tidak di-abort oleh Clear Queue / Disconnect saat sedang sintesis TTS
+  if (!isSpillAibActive || activeSpillToken !== spillId) {
+    return;
+  }
+
+  // Pastikan korban kubikel masih berada di kursinya setelah await TTS; jika kosong, fallback Karma Cepu
+  if (!isKarmaSelfEject && pickedCubicleIndex !== null) {
+    const latestSlot = state.cubicleEmployees[pickedCubicleIndex];
+    if (!latestSlot || latestSlot.id !== victimActor.id) {
+      pickedCubicleIndex = null;
+      isKarmaSelfEject = true;
+      victimUsername = item.senderUsername;
+      victimActor = {
+        id: item.id,
+        username: item.senderUsername,
+        shirtColor: item.shirtColor,
+        gender: item.gender,
+        appearanceSeed: item.appearanceSeed,
+        profilePictureUrl: item.profilePictureUrl,
+        role: 'applicant',
+      };
+    }
+  }
+
+  currentSpillContext = {
+    spillId,
+    senderUsername: item.senderUsername,
+    victimUsername,
+    isKarmaSelfEject,
+    aibHeadline,
+    victimActor,
+    pickedCubicleIndex,
+    ejectCommitted: false,
+  };
+
+  state.activeSpill = {
+    spillId,
+    senderUsername: item.senderUsername,
+    victimUsername,
+    isKarmaSelfEject,
+    aibHeadline,
+    hrdText,
+    victimActor,
+    startedAt: Date.now(),
+  };
+
+  emitState();
+  callbacks?.emitSpillPlay({
+    spillId,
+    senderUsername: item.senderUsername,
+    victimUsername,
+    isKarmaSelfEject,
+    aibHeadline,
+    hrdText,
+    hrdAudioBase64,
+    victimActor,
+  });
+
+  // Dapur prefetch tetap memasak top-3 antrean pelamar selagi animasi Spill Aib berjalan di panggung
+  pumpApplicantPrefetch();
+
+  clearSpillSafetyTimer();
+  spillSafetyTimer = setTimeout(() => {
+    if (isSpillAibActive && activeSpillToken === spillId) {
+      console.warn(
+        `[SPILL_AIB] Safety timeout ${SPILL_AIB_SAFETY_TIMEOUT_MS}ms - forcing ACK & cleanup for ${spillId}`
+      );
+      handleSpillAibFinished(spillId);
+    }
+  }, SPILL_AIB_SAFETY_TIMEOUT_MS);
+}
+
+function commitSpillAibEject(ctx: InternalSpillContext): void {
+  if (ctx.ejectCommitted) return;
+  ctx.ejectCommitted = true;
+
+  if (
+    !ctx.isKarmaSelfEject &&
+    ctx.pickedCubicleIndex !== null &&
+    state.cubicleEmployees[ctx.pickedCubicleIndex]?.id === ctx.victimActor.id
+  ) {
+    state.cubicleEmployees[ctx.pickedCubicleIndex] = null;
+  }
+
+  state.hrdPatience = clampPatience(
+    state.hrdPatience + GIFT_ACTION_CONFIG.SPILL_AIB.patienceDelta
+  );
+  if (state.hrdPatience <= 0) {
+    state.hrdPatience = 0;
+    schedulePatienceReset();
+  }
+
+  setFxEvent({
+    type: 'spill_aib',
+    triggeredBy: ctx.senderUsername,
+    ejectedActors: [ctx.victimActor],
+    isKarmaSelfEject: ctx.isKarmaSelfEject,
+  });
+
+  appendLog(
+    'gift',
+    ctx.isKarmaSelfEject
+      ? `KARMA CEPU! @${ctx.senderUsername} spill aib pas kantor kosong — dirinya sendiri terpental!`
+      : `SPILL AIB oleh @${ctx.senderUsername}! @${ctx.victimUsername} ketahuan: "${ctx.aibHeadline}"`
+  );
+}
+
+export function handleSpillTriggerEject(spillId: string): ServerGameState {
+  if (
+    isSpillAibActive &&
+    activeSpillToken === spillId &&
+    currentSpillContext &&
+    currentSpillContext.spillId === spillId &&
+    !currentSpillContext.ejectCommitted
+  ) {
+    commitSpillAibEject(currentSpillContext);
+    emitState();
+  }
+  return getState();
+}
+
+export function handleSpillAibFinished(spillId: string): ServerGameState {
+  if (!isSpillAibActive || !activeSpillToken || activeSpillToken !== spillId) {
+    return getState();
+  }
+
+  if (
+    currentSpillContext &&
+    currentSpillContext.spillId === spillId &&
+    !currentSpillContext.ejectCommitted
+  ) {
+    commitSpillAibEject(currentSpillContext);
+  }
+
+  clearSpillSafetyTimer();
+  currentSpillContext = null;
+  isSpillAibActive = false;
+  activeSpillToken = null;
+  state.activeSpill = null;
+  if (state.lastFxEvent?.type === 'spill_aib') {
+    state.lastFxEvent = null;
+  }
+  syncSpillQueueMeta();
+  emitState();
+
+  if (state.pendingChaosEvent) {
+    startChaosEvent(state.pendingChaosEvent);
+    return getState();
+  }
+
+  if (manualBreakRequested || Date.now() >= nextScheduledBreakAtMs) {
+    void maybeStartHrdBreak(manualBreakRequested ? 'manual' : 'scheduled');
+    return getState();
+  }
+
+  if (dispatchNextPendingSpillAib()) {
+    return getState();
+  }
+
+  if (dispatchNextPendingBouquet()) {
+    return getState();
+  }
+
+  void maybeStartNextTurn();
   return getState();
 }
 
@@ -2347,12 +2911,11 @@ export async function handleSimGift(
 // BOUQUET_SALTING QUEUE + ACK ARCHITECTURE (mirror SPILL_AIB)
 // ========================================================================
 const BOUQUET_SHY_TEXTS = [
-  'Eh, ini buket buat gua, {sender}?! Apaan sih... biasa aja kali, tapi makasih ya, manis banget!',
-  'Dih, {sender}, ngapain ngasih bunga segala?! Gua gak gampang luluh tau... yaudah deh, makasih banyak ya!',
-  'Waduh, {sender} bikin gua salting tau gak?! Jangan gitu di depan karyawan... makasih ya bunganya!',
-  'Hah?! Buket mawar dari {sender}?! Ih, gak usah romantis gitu! Makasih ya... aduh, gerah banget!',
-  'Bentar, bentar... {sender}, lo beneran ngasih gua buket?! Duh, muka gua merah gak sih?! Makasih ya!',
-  'Aduh, {sender}... mau nyogok gua pakai bunga?! Gak mempan ya... tapi makasih banyak, gua taruh meja!',
+  'Aduh {sender}, makasih banyak ya buket bunganya... aku jadi salting nih. Mulai sekarang kamu resmi jadi Komisaris Utama di kantor ini ya!',
+  'Ya ampun {sender}, manis banget sih ngasih aku buket bunga... makasih banyak ya, kursi Komisaris Utama langsung aku kasih buat kamu!',
+  'Ih {sender}, bunganya cantik banget sampai bikin pipiku merah... makasih banyak ya, selamat jadi Komisaris Utama baru kesayangan Bu HRD!',
+  'Eh {sender}, aku gak nyangka dikasih buket semanis ini... makasih banyak ya, mulai detik ini kamu resmi jadi Komisaris Utama aku!',
+  'Duh {sender}, lembut banget sih perhatiannya... makasih banyak ya buket bunganya, papan Komisaris Utama langsung aku ganti nama kamu!',
 ];
 
 function pickRandomShyText(sender: string): string {
@@ -2366,11 +2929,11 @@ function buildAnnouncementText(sender: string): string {
 
 async function synthesizeBouquetAnnouncement(text: string): Promise<string | null> {
   try {
-    return await synthesizeEdgeTtsBase64(text, 'HRD', { mood: 'hype' });
+    return await synthesizeEdgeTtsBase64(text, 'ANNOUNCER', {});
   } catch (e) {
     console.warn('[BOUQUET] Edge-TTS announcement gagal, fallback neutral:', e);
     try {
-      return await synthesizeEdgeTtsBase64(text, 'HRD', { mood: 'neutral' });
+      return await synthesizeEdgeTtsBase64(text, 'ANNOUNCER', {});
     } catch (e2) {
       console.error('[BOUQUET] Edge-TTS announcement fallback gagal:', e2);
       return null;
@@ -2407,6 +2970,83 @@ async function synthesizeBouquetTtsPair(sender: string): Promise<{
   return { announcementText, announcementAudioBase64, replyText, replyAudioBase64 };
 }
 
+function startBouquetItem(item: BouquetQueueItem): void {
+  activeBouquet = item;
+  item.patienceAfter = clampPatience(
+    state.hrdPatience + GIFT_ACTION_CONFIG.BOUQUET_SALTING.patienceDelta
+  );
+  state.hrdPatience = item.patienceAfter;
+
+  // Promosikan pengirim buket menjadi Komisaris Utama baru di papan belakang Bu HRD
+  const senderKey = item.sender.toLowerCase();
+  const totalCoins = gifterTotals.get(senderKey) ?? 100;
+  const commSeed = createAppearanceSeed(item.id);
+  const commShirt = pickShirtColor(commSeed);
+  state.commissioner = {
+    username: item.sender,
+    displayName: item.sender,
+    avatarUrl: resolveUserProfilePicture(
+      item.sender,
+      commShirt,
+      userAvatars.get(senderKey)
+    ),
+    totalCoins,
+    badgeLabel: 'KOMISARIS UTAMA • SULTAN BUKET',
+  };
+
+  callbacks?.emitBouquetPlay({
+    id: item.id,
+    sender: item.sender,
+    replyText: item.replyText,
+    announcementText: item.announcementText,
+    announcementAudioBase64: item.announcementAudioBase64,
+    replyAudioBase64: item.replyAudioBase64,
+    patienceAfter: item.patienceAfter,
+  });
+
+  // Dapur prefetch tetap memasak top-3 antrean pelamar selagi animasi Buket Bunga berjalan di panggung
+  pumpApplicantPrefetch();
+
+  const existingTimeout = (globalThis as any).__bouquetAckTimeout;
+  if (existingTimeout) clearTimeout(existingTimeout);
+
+  const timeoutHandle = setTimeout(() => {
+    if (activeBouquet && activeBouquet.id === item.id) {
+      console.warn('[BOUQUET] Safety timeout 16s - forcing ACK & cleanup');
+      activeBouquet = null;
+      state.hrdPatience = clampPatience(state.hrdPatience + 5);
+      emitState();
+      if (!isStageBusy()) {
+        if (state.pendingChaosEvent) {
+          startChaosEvent(state.pendingChaosEvent);
+        } else if (!dispatchNextPendingSpillAib() && !dispatchNextPendingBouquet()) {
+          void maybeStartNextTurn();
+        }
+      }
+    }
+  }, 16000);
+
+  (globalThis as any).__bouquetAckTimeout = timeoutHandle;
+}
+
+function dispatchNextPendingBouquet(): boolean {
+  if (
+    isStageBusy() ||
+    connectedClientAudioMap.size === 0 ||
+    bouquetQueue.length === 0
+  ) {
+    return false;
+  }
+  const next = bouquetQueue.shift();
+  if (!next) {
+    return false;
+  }
+  startBouquetItem(next);
+  appendLog('gift', `BOUQUET antrean lanjut: @${next.sender} -> salting shy dimulai!`);
+  emitState();
+  return true;
+}
+
 async function enqueueBouquetGift(sender: string, origin: EventOrigin): Promise<ServerGameState> {
   const now = Date.now();
   const { announcementText, announcementAudioBase64, replyText, replyAudioBase64 } =
@@ -2422,7 +3062,7 @@ async function enqueueBouquetGift(sender: string, origin: EventOrigin): Promise<
     patienceAfter: 0,
   };
 
-  if (isProcessingTurn || isHrdBreakActive || isChaosActive) {
+  if (isStageBusy()) {
     // Queue it
     bouquetQueue.push(item);
     const queueCount = bouquetQueue.length;
@@ -2449,35 +3089,11 @@ async function enqueueBouquetGift(sender: string, origin: EventOrigin): Promise<
   }
 
   // Stage idle -> play immediately (lock turn)
-  activeBouquet = item;
-  item.patienceAfter = clampPatience(
-    state.hrdPatience + GIFT_ACTION_CONFIG.BOUQUET_SALTING.patienceDelta
+  startBouquetItem(item);
+  appendLog(
+    'gift',
+    `BOUQUET dari @${sender} -> Bu HRD salting & mengangkat @${sender} jadi Komisaris Utama!`
   );
-  state.hrdPatience = item.patienceAfter;
-
-  callbacks?.emitBouquetPlay({
-    id: item.id,
-    sender: item.sender,
-    replyText: item.replyText,
-    announcementText: item.announcementText,
-    announcementAudioBase64: item.announcementAudioBase64,
-    replyAudioBase64: item.replyAudioBase64,
-    patienceAfter: item.patienceAfter,
-  });
-
-  // Safety timeout ~12s waiting for ACK
-  const timeoutHandle = setTimeout(() => {
-    if (activeBouquet && activeBouquet.id === item.id) {
-      console.warn('[BOUQUET] Safety timeout 12s - forcing ACK & cleanup');
-      activeBouquet = null;
-      state.hrdPatience = clampPatience(state.hrdPatience + 5); // small recovery
-      emitState();
-    }
-  }, 12000);
-
-  (globalThis as any).__bouquetAckTimeout = timeoutHandle;
-
-  appendLog('gift', `BOUQUET main dari @${sender} -> salting shy dimulai!`);
   emitState();
   return getState();
 }
@@ -2487,46 +3103,31 @@ export function handleBouquetAck(ackPayload: BouquetAckPayload): ServerGameState
     const timeoutHandle = (globalThis as any).__bouquetAckTimeout;
     if (timeoutHandle) clearTimeout(timeoutHandle);
 
-    // Process queue for next bouquet if any
     activeBouquet = null;
-    if (bouquetQueue.length > 0) {
-      const next = bouquetQueue.shift()!;
-      // Process next queued bouquet (TTS already synthesized)
-      next.patienceAfter = clampPatience(
-        state.hrdPatience + GIFT_ACTION_CONFIG.BOUQUET_SALTING.patienceDelta
-      );
-      state.hrdPatience = next.patienceAfter;
-      activeBouquet = next;
-      callbacks?.emitBouquetPlay({
-        id: next.id,
-        sender: next.sender,
-        replyText: next.replyText,
-        announcementText: next.announcementText,
-        announcementAudioBase64: next.announcementAudioBase64,
-        replyAudioBase64: next.replyAudioBase64,
-        patienceAfter: next.patienceAfter,
-      });
-      const t2 = setTimeout(() => {
-        if (activeBouquet && activeBouquet.id === next.id) {
-          console.warn('[BOUQUET] Safety timeout 12s (queued) - forcing ACK & cleanup');
-          activeBouquet = null;
-          state.hrdPatience = clampPatience(state.hrdPatience + 5);
-          emitState();
-        }
-      }, 12000);
-      (globalThis as any).__bouquetAckTimeout = t2;
-      appendLog('gift', `BOUQUET antrean lanjut: @${next.sender} -> salting shy dimulai!`);
-    }
-
     appendLog('gift', `BOUQUET ACK diterima @${ackPayload.id} -> bersih, HRD sabar ${state.hrdPatience}%`);
     emitState();
+
+    if (state.pendingChaosEvent) {
+      startChaosEvent(state.pendingChaosEvent);
+      return getState();
+    }
+
+    if (dispatchNextPendingSpillAib()) {
+      return getState();
+    }
+
+    if (dispatchNextPendingBouquet()) {
+      return getState();
+    }
+
+    void maybeStartNextTurn();
   }
   return getState();
 }
 
 // Tombol Test Manual Instan tetap berfungsi saat panggung idle untuk uji cepat efek 3D & SFX
 export function handleSimOutcome(payload: SimOutcomePayload): ServerGameState {
-  if (isProcessingTurn || isHrdBreakActive || isChaosActive) {
+  if (isStageBusy()) {
     appendLog(
       'control',
       'Tunggu giliran/rehat aktif selesai (atau klik Emergency Skip) sebelum menjalankan Test Outcome manual.'
@@ -2625,7 +3226,7 @@ export function handleSimOutcome(payload: SimOutcomePayload): ServerGameState {
 }
 
 export function handleTriggerHrdRage(): ServerGameState {
-  if (isProcessingTurn || isHrdBreakActive || isChaosActive) {
+  if (isStageBusy()) {
     appendLog(
       'control',
       'Tunggu giliran/rehat aktif selesai (atau klik Emergency Skip) sebelum menjalankan Test HRD Ngamuk.'
@@ -2640,6 +3241,26 @@ export function handleTriggerHrdRage(): ServerGameState {
 }
 
 export function handleControlSkip(): ServerGameState {
+  if (isSpillAibActive || activeSpillToken !== null) {
+    clearSpillSafetyTimer();
+    currentSpillContext = null;
+    isSpillAibActive = false;
+    activeSpillToken = null;
+    state.activeSpill = null;
+    if (state.lastFxEvent?.type === 'spill_aib') {
+      state.lastFxEvent = null;
+    }
+    syncSpillQueueMeta();
+    appendLog('control', 'Emergency Skip: Spill Aib aktif dilewati.');
+    emitState();
+    if (state.pendingChaosEvent) {
+      startChaosEvent(state.pendingChaosEvent);
+    } else if (!dispatchNextPendingSpillAib() && !dispatchNextPendingBouquet()) {
+      void maybeStartNextTurn();
+    }
+    return getState();
+  }
+
   if (isChaosActive || activeChaosToken !== null) {
     clearChaosSafetyTimer();
     isChaosActive = false;
@@ -2651,7 +3272,7 @@ export function handleControlSkip(): ServerGameState {
     emitState();
     if (state.pendingChaosEvent) {
       startChaosEvent(state.pendingChaosEvent);
-    } else {
+    } else if (!dispatchNextPendingSpillAib() && !dispatchNextPendingBouquet()) {
       void maybeStartNextTurn();
     }
     return getState();
@@ -2672,7 +3293,7 @@ export function handleControlSkip(): ServerGameState {
     emitState();
     if (state.pendingChaosEvent) {
       startChaosEvent(state.pendingChaosEvent);
-    } else {
+    } else if (!dispatchNextPendingSpillAib() && !dispatchNextPendingBouquet()) {
       void maybeStartNextTurn();
     }
     return getState();
@@ -2703,9 +3324,10 @@ export function handleControlSkip(): ServerGameState {
   }
 
   emitState();
+  pumpApplicantPrefetch();
   if (state.pendingChaosEvent) {
     startChaosEvent(state.pendingChaosEvent);
-  } else {
+  } else if (!dispatchNextPendingSpillAib() && !dispatchNextPendingBouquet()) {
     void maybeStartNextTurn();
   }
   return getState();
@@ -2717,6 +3339,7 @@ export function handleControlClear(): ServerGameState {
   clearActiveTurnTimers();
   clearBreakSafetyTimer();
   clearChaosSafetyTimer();
+  clearSpillSafetyTimer();
   const hadBreak = isHrdBreakActive || activeBreakToken !== null;
   const hadChaos = isChaosActive || activeChaosToken !== null;
   buffReservedByTurnId = null;
@@ -2727,17 +3350,23 @@ export function handleControlClear(): ServerGameState {
   isHrdBreakActive = false;
   activeChaosToken = null;
   isChaosActive = false;
+  activeSpillToken = null;
+  isSpillAibActive = false;
+  currentSpillContext = null;
   manualBreakRequested = false;
   nextScheduledBreakAtMs = Date.now() + HRD_BREAK_INTERVAL_MS;
   lastSpillAibAcceptedAtMs = 0;
   lastAcceptedCommentAtByUser.clear();
   resetSpamDedupHistory();
-  prefetchCache.clear();
+  clearAllApplicantPrefetches();
   state.activeTurn = null;
   state.hrdBreak = null;
   state.activeChaos = null;
   state.pendingChaosEvent = null;
   state.chaosQueued = false;
+  state.pendingSpillAibs = [];
+  state.activeSpill = null;
+  syncSpillQueueMeta();
   state.currentApplicant = null;
   state.lastFxEvent = null;
   state.queue = [];

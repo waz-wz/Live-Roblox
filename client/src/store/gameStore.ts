@@ -59,7 +59,7 @@ export interface BouquetVisualState {
   sender: string;
   replyText: string;
   audioBase64: string | null;
-  phase: 'idle' | 'playing' | 'banner' | 'running' | 'salto' | 'desk' | 'returning';
+  phase: 'idle' | 'shock' | 'thanks' | 'kiss';
   startedAtMs: number;
   phaseStartedAtMs: number;
   patienceAfter: number;
@@ -118,12 +118,22 @@ interface GameStoreState {
   pendingSpillCount: number;
   pendingSpillSender: string | null;
   activeSpill: ActiveSpillPublicState | null;
+  /**
+   * Fokus kamera 3D ke kubikel target saat sequencer spill_aib berjalan.
+   * null saat tidak ada fokus khusus (kamera kembali normal).
+   */
+  spillCameraFocus: { cubicleIndex: number; startedAtMs: number } | null;
   setSpillQueued: (payload: { spillQueued: boolean; pendingSpillCount: number; pendingSpillSender: string | null; activeSpill: ActiveSpillPublicState | null }) => void;
+  setSpillCameraFocus: (focus: { cubicleIndex: number; startedAtMs: number } | null) => void;
 
   /** Bouquet Salting state */
+  activeBouquet: { id: string; sender: string; timestamp: number } | null;
   bouquetVisual: BouquetVisualState | null;
+  bouquetQueuedToast: { id: string; sender: string } | null;
   setBouquetVisual: (visual: BouquetVisualState | null) => void;
   setBouquetPhase: (phase: BouquetVisualState['phase']) => void;
+  setBouquetQueuedToast: (toast: { id: string; sender: string } | null) => void;
+  resetBouquetState: () => void;
 
   syncFromServer: (payload: ServerGameState) => void;
   beginApplicantWalkIn: (applicant: ApplicantItem) => void;
@@ -190,7 +200,10 @@ export const useGameStore = create<GameStoreState>((set) => ({
   pendingSpillCount: 0,
   pendingSpillSender: null,
   activeSpill: null,
+  spillCameraFocus: null,
+  activeBouquet: null,
   bouquetVisual: null,
+  bouquetQueuedToast: null,
 
   syncFromServer: (payload) =>
     set((prev) => {
@@ -257,6 +270,13 @@ export const useGameStore = create<GameStoreState>((set) => ({
         pendingSpillCount: payload.pendingSpillCount ?? 0,
         pendingSpillSender: payload.pendingSpillSender ?? null,
         activeSpill: payload.activeSpill ? { ...payload.activeSpill } : null,
+        activeBouquet: payload.activeBouquet ? { ...payload.activeBouquet } : null,
+        bouquetVisual:
+          !payload.activeBouquet &&
+          prev.bouquetVisual &&
+          prev.bouquetVisual.phase === 'idle'
+            ? null
+            : prev.bouquetVisual,
       };
     }),
 
@@ -394,9 +414,17 @@ export const useGameStore = create<GameStoreState>((set) => ({
       activeSpill: payload.activeSpill ? { ...payload.activeSpill } : null,
     }),
 
+  setSpillCameraFocus: (focus) => set({ spillCameraFocus: focus }),
+
   setBouquetVisual: (visual) => set({ bouquetVisual: visual }),
   setBouquetPhase: (phase) =>
     set((state) => ({
       bouquetVisual: state.bouquetVisual ? { ...state.bouquetVisual, phase, phaseStartedAtMs: Date.now() } : null,
     })),
+  setBouquetQueuedToast: (toast) => set({ bouquetQueuedToast: toast }),
+  resetBouquetState: () =>
+    set({
+      activeBouquet: null,
+      bouquetVisual: null,
+    }),
 }));

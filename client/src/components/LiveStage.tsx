@@ -179,14 +179,18 @@ const COLOR_BG_ORDAL = new THREE.Color('#fef3c7');
 const COLOR_BG_RAGE = new THREE.Color('#450a0a');
 const COLOR_BG_BLACKOUT = new THREE.Color('#02040a');
 const COLOR_BG_DISCO_BASE = new THREE.Color('#160829');
-const COLOR_WARM_AMBIENT = new THREE.Color('#fffaf5');
-const COLOR_HEMI_SKY_NORMAL = new THREE.Color('#f8fafc');
+const COLOR_WARM_AMBIENT = new THREE.Color('#cbd5e1');
+const COLOR_HEMI_SKY_NORMAL = new THREE.Color('#dbeafe');
 const COLOR_HEMI_SKY_ORDAL = new THREE.Color('#fef08a');
-const COLOR_DIR_MAIN_NORMAL = new THREE.Color('#fff7ed');
+const COLOR_DIR_MAIN_NORMAL = new THREE.Color('#ffe8c8');
 const COLOR_DIR_MAIN_ORDAL = new THREE.Color('#fde047');
-const COLOR_DIR_FILL_NORMAL = new THREE.Color('#bae6fd');
+const COLOR_DIR_FILL_NORMAL = new THREE.Color('#93c5fd');
 const COLOR_DIR_FILL_RAGE = new THREE.Color('#f87171');
-const COLOR_CEIL_WARM = new THREE.Color('#fff7ed');
+const COLOR_KEY_SPOT_NORMAL = new THREE.Color('#ffe4bf');
+const COLOR_KEY_SPOT_ORDAL = new THREE.Color('#fde047');
+const COLOR_RIM_INDIGO_NORMAL = new THREE.Color('#6366f1');
+const COLOR_RIM_INDIGO_RAGE = new THREE.Color('#ef4444');
+const COLOR_CEIL_WARM = new THREE.Color('#ffedd5');
 const COLOR_GALLERY_GOLD = new THREE.Color('#fde68a');
 
 function ScbdOfficeScene() {
@@ -198,7 +202,7 @@ function ScbdOfficeScene() {
   const cubicleEmployees = useGameStore((s) => s.cubicleEmployees);
   const internEmployees = useGameStore((s) => s.internEmployees);
   const commissioner = useGameStore((s) => s.commissioner);
-  const bouquetVisual = useGameStore((s) => s.bouquetVisual);
+  const activeSpill = useGameStore((s) => s.activeSpill);
   const lastFxEvent = useGameStore((s) => s.lastFxEvent);
   const stageCleanupNonce = useGameStore((s) => s.stageCleanupNonce);
   const hardClearNonce = useGameStore((s) => s.hardClearNonce);
@@ -214,9 +218,21 @@ function ScbdOfficeScene() {
   const hemiLightRef = useRef<THREE.HemisphereLight>(null);
   const mainDirLightRef = useRef<THREE.DirectionalLight>(null);
   const fillDirLightRef = useRef<THREE.DirectionalLight>(null);
+  const keySpotLightRef = useRef<THREE.SpotLight>(null);
+  const rimBackLightRef = useRef<THREE.DirectionalLight>(null);
   const hallCeilLightRef = useRef<THREE.PointLight>(null);
   const galleryLightRef = useRef<THREE.PointLight>(null);
   const lastBlackoutShakeIdRef = useRef<string | null>(null);
+  const keySpotTarget = useMemo(() => {
+    const obj = new THREE.Object3D();
+    obj.position.set(0, 0.78, 0.55);
+    return obj;
+  }, []);
+  const rimBackTarget = useMemo(() => {
+    const obj = new THREE.Object3D();
+    obj.position.set(0, 1.0, 1.2);
+    return obj;
+  }, []);
 
   const [trapdoorOpen, setTrapdoorOpen] = useState(false);
   const [ejectPulse, setEjectPulse] = useState(false);
@@ -596,6 +612,25 @@ function ScbdOfficeScene() {
     }
   }, [lastFxEvent]);
 
+  // Saat spill_aib dimulai, pastikan staf korban langsung berada di kursi kubikelnya
+  // (bukan sedang roaming di pantry/fotokopi) agar kamera yang fokus ke kubikel melihat korban duduk jelas.
+  useEffect(() => {
+    if (!activeSpill || activeSpill.isKarmaSelfEject) return;
+    const targetId = activeSpill.victimActor.id;
+    roamerLivePositionsRef.current.delete(targetId);
+    walkerLivePositionsRef.current.delete(targetId);
+    setRoamingTrips((prev) =>
+      prev.some((r) => r.actorId === targetId)
+        ? prev.filter((r) => r.actorId !== targetId)
+        : prev
+    );
+    setWalkingEmployees((prev) =>
+      prev.some((w) => w.actorId === targetId)
+        ? prev.filter((w) => w.actorId !== targetId)
+        : prev
+    );
+  }, [activeSpill]);
+
   // Reconcile roaming & walking employees against authoritative `cubicleEmployees`
   // (declared AFTER `useEffect([lastFxEvent])` so physics launch origins read live positions first).
   useEffect(() => {
@@ -684,7 +719,15 @@ function ScbdOfficeScene() {
       }
       if (fillDirLightRef.current) {
         fillDirLightRef.current.intensity +=
-          (0.08 - fillDirLightRef.current.intensity) * k;
+          (0.06 - fillDirLightRef.current.intensity) * k;
+      }
+      if (keySpotLightRef.current) {
+        keySpotLightRef.current.intensity +=
+          (0.6 - keySpotLightRef.current.intensity) * k;
+      }
+      if (rimBackLightRef.current) {
+        rimBackLightRef.current.intensity +=
+          (0.28 - rimBackLightRef.current.intensity) * k;
       }
       if (hallCeilLightRef.current) {
         hallCeilLightRef.current.intensity +=
@@ -721,8 +764,18 @@ function ScbdOfficeScene() {
       }
       if (fillDirLightRef.current) {
         fillDirLightRef.current.intensity +=
-          (1.25 - fillDirLightRef.current.intensity) * k;
+          (0.95 - fillDirLightRef.current.intensity) * k;
         fillDirLightRef.current.color.copy(TMP_COLOR_B);
+      }
+      if (keySpotLightRef.current) {
+        keySpotLightRef.current.intensity +=
+          (22 - keySpotLightRef.current.intensity) * k;
+        keySpotLightRef.current.color.copy(TMP_COLOR_A);
+      }
+      if (rimBackLightRef.current) {
+        rimBackLightRef.current.intensity +=
+          (1.85 - rimBackLightRef.current.intensity) * k;
+        rimBackLightRef.current.color.copy(TMP_COLOR_B);
       }
       if (hallCeilLightRef.current) {
         hallCeilLightRef.current.intensity +=
@@ -749,11 +802,11 @@ function ScbdOfficeScene() {
     }
     if (ambientLightRef.current) {
       ambientLightRef.current.intensity +=
-        (0.7 - ambientLightRef.current.intensity) * snapK;
+        (0.28 - ambientLightRef.current.intensity) * snapK;
       ambientLightRef.current.color.lerp(COLOR_WARM_AMBIENT, snapK);
     }
     if (hemiLightRef.current) {
-      const targetHemi = showOrdalGold ? 1.35 : 0.95;
+      const targetHemi = showOrdalGold ? 0.72 : 0.38;
       hemiLightRef.current.intensity +=
         (targetHemi - hemiLightRef.current.intensity) * snapK;
       hemiLightRef.current.color.lerp(
@@ -762,7 +815,7 @@ function ScbdOfficeScene() {
       );
     }
     if (mainDirLightRef.current) {
-      const targetMain = showOrdalGold ? 1.95 : 1.58;
+      const targetMain = showOrdalGold ? 1.05 : 0.62;
       mainDirLightRef.current.intensity +=
         (targetMain - mainDirLightRef.current.intensity) * snapK;
       mainDirLightRef.current.color.lerp(
@@ -772,60 +825,106 @@ function ScbdOfficeScene() {
     }
     if (fillDirLightRef.current) {
       fillDirLightRef.current.intensity +=
-        (0.72 - fillDirLightRef.current.intensity) * snapK;
+        (0.42 - fillDirLightRef.current.intensity) * snapK;
       fillDirLightRef.current.color.lerp(
         hrdRageActive ? COLOR_DIR_FILL_RAGE : COLOR_DIR_FILL_NORMAL,
         snapK
       );
     }
+    if (keySpotLightRef.current) {
+      const targetSpot = showOrdalGold ? 24 : 18.5;
+      keySpotLightRef.current.intensity +=
+        (targetSpot - keySpotLightRef.current.intensity) * snapK;
+      keySpotLightRef.current.color.lerp(
+        showOrdalGold ? COLOR_KEY_SPOT_ORDAL : COLOR_KEY_SPOT_NORMAL,
+        snapK
+      );
+    }
+    if (rimBackLightRef.current) {
+      const targetRim = hrdRageActive ? 1.75 : 1.45;
+      rimBackLightRef.current.intensity +=
+        (targetRim - rimBackLightRef.current.intensity) * snapK;
+      rimBackLightRef.current.color.lerp(
+        hrdRageActive ? COLOR_RIM_INDIGO_RAGE : COLOR_RIM_INDIGO_NORMAL,
+        snapK
+      );
+    }
     if (hallCeilLightRef.current) {
       hallCeilLightRef.current.intensity +=
-        (2.2 - hallCeilLightRef.current.intensity) * snapK;
+        (1.85 - hallCeilLightRef.current.intensity) * snapK;
       hallCeilLightRef.current.color.lerp(COLOR_CEIL_WARM, snapK);
     }
     if (galleryLightRef.current) {
       galleryLightRef.current.intensity +=
-        (2.0 - galleryLightRef.current.intensity) * snapK;
+        (2.1 - galleryLightRef.current.intensity) * snapK;
       galleryLightRef.current.color.lerp(COLOR_GALLERY_GOLD, snapK);
     }
   });
 
   return (
     <>
-      <color ref={bgColorRef} attach="background" args={['#0f172a']} />
+      <color ref={bgColorRef} attach="background" args={['#090e1a']} />
 
-      {/* Warm, dimensional 9:16 SCBD corporate hall lighting (zero shadow-map overhead) */}
-      <ambientLight ref={ambientLightRef} intensity={0.7} color="#fffaf5" />
+      {/* Cinematic 3-point SCBD night corporate lighting: low ambient + warm stage key spotlight + cool blue/indigo window rim backlight */}
+      <primitive object={keySpotTarget} />
+      <primitive object={rimBackTarget} />
+      <ambientLight ref={ambientLightRef} intensity={0.28} color="#cbd5e1" />
       <hemisphereLight
         ref={hemiLightRef}
-        args={['#f8fafc', '#78716c', 0.95]}
+        args={['#dbeafe', '#1e293b', 0.38]}
+      />
+      <spotLight
+        ref={keySpotLightRef}
+        position={[2.2, 6.9, 4.3]}
+        target={keySpotTarget}
+        angle={0.58}
+        penumbra={0.78}
+        intensity={18.5}
+        distance={19}
+        decay={1}
+        color="#ffe4bf"
+        castShadow
+        shadow-mapSize-width={1024}
+        shadow-mapSize-height={1024}
+        shadow-bias={-0.0004}
+        shadow-normalBias={0.02}
+        shadow-radius={3.5}
+      />
+      <directionalLight
+        ref={rimBackLightRef}
+        position={[0, 5.2, -11.5]}
+        target={rimBackTarget}
+        intensity={1.45}
+        color="#6366f1"
       />
       <directionalLight
         ref={mainDirLightRef}
-        position={[6, 12, 9]}
-        intensity={1.58}
-        color="#fff7ed"
+        position={[5.5, 10.5, 8.5]}
+        intensity={0.62}
+        color="#ffe8c8"
       />
       <directionalLight
         ref={fillDirLightRef}
-        position={[-7, 8, 4]}
-        intensity={0.72}
-        color="#bae6fd"
+        position={[-6.5, 7.5, 3.5]}
+        intensity={0.42}
+        color="#93c5fd"
       />
       {/* Permanent open-plan hall ceiling light + back feature-wall gallery light */}
       <pointLight
         ref={hallCeilLightRef}
         position={[0, 5.4, -5.8]}
-        color="#fff7ed"
-        intensity={2.2}
-        distance={16}
+        color="#ffedd5"
+        intensity={1.85}
+        distance={15}
+        decay={1.2}
       />
       <pointLight
         ref={galleryLightRef}
         position={[0, 3.4, -8.5]}
         color="#fde68a"
-        intensity={2.0}
+        intensity={2.1}
         distance={9.5}
+        decay={1.2}
       />
       <FxPointLights ordalActive={showOrdalGold} hrdRageActive={hrdRageActive} />
       <ChaosEffectsLayer />
@@ -892,6 +991,7 @@ function ScbdOfficeScene() {
               animation="walk"
               hasLanyard={walker.role === 'cubicle'}
               hasBroom={walker.role === 'intern'}
+              happyWalk
             />
           </WaypointWalker>
         ))}
@@ -917,7 +1017,7 @@ export function LiveStage() {
       <CanvasErrorBoundary>
         <Canvas
           dpr={[1, 1.5]}
-          shadows={false}
+          shadows="soft"
           camera={{ position: CAMERA_POS, fov: CAMERA_FOV }}
           gl={{ antialias: true, powerPreference: 'high-performance' }}
         >

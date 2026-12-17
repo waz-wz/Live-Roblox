@@ -1,6 +1,12 @@
 import { useEffect } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import { playSfx, stopActiveChaosSfx, unlockAudioEngine, playBouquetSparkle, playSaltoFlip } from '../audio/sfxEngine';
+import {
+  playBouquetSparkle,
+  playFlyingKiss,
+  playSfx,
+  stopActiveChaosSfx,
+  unlockAudioEngine,
+} from '../audio/sfxEngine';
 import {
   getCurrentTtsGeneration,
   playHrdVoiceTestPreview,
@@ -106,6 +112,8 @@ function cancelActiveSequencerRun(options: {
   }
 
   activePlayingTurnId = null;
+  activeSpillId = null;
+  activeBouquetId = null;
   if (options.clearBreak !== false) {
     activeBreakId = null;
   }
@@ -123,6 +131,8 @@ function cancelActiveSequencerRun(options: {
   store.setDialogueBanner(null);
   store.setPreOutcomeZoom(null);
   store.setSeatedApplicantId(null);
+  store.setSpillCameraFocus(null);
+  store.resetBouquetState();
   if (options.clearBreak !== false) {
     store.setHrdBreakVisual(null);
   }
@@ -878,9 +888,11 @@ async function runSequentialSpill(payload: SpillPlayPayload): Promise<void> {
   activePlayingTurnId = null;
   activeBreakId = null;
   activeChaosId = null;
+  activeBouquetId = null;
   const gen = getCurrentTtsGeneration();
   const store = useGameStore.getState();
   const audioOn = store.audioUnlocked;
+  store.resetBouquetState();
   store.setSequencerBusy(true);
 
   const activeSpill: ActiveSpillPublicState = {
@@ -900,29 +912,39 @@ async function runSequentialSpill(payload: SpillPlayPayload): Promise<void> {
     activeSpill,
   });
 
+  const targetCubicleIndex =
+    !payload.isKarmaSelfEject &&
+    typeof payload.victimActor.slotIndex === 'number'
+      ? payload.victimActor.slotIndex
+      : -1;
+  store.setSpillCameraFocus({
+    cubicleIndex: targetCubicleIndex,
+    startedAtMs: Date.now(),
+  });
+
   try {
-    // 1. Intercom ding-dong (ting-nong) -> camera to INTERVIEW_STAGE (default via sequencerBusy + cleanup)
+    // 1. Intercom ding-dong (ting-nong) while camera zooms onto target victim cubicle
     void playSfx('spill_dingdong', audioOn);
     await waitMs(650, gen, signal);
     if (!isRunActive(myRunId, signal)) return;
 
-    // 2. Flashing office lights + drama sting (visual pulse via stage cleanup bump handled by LiveStage)
+    // 2. Drama sting before loudspeaker announcement
     void playSfx('spill_drama', audioOn);
     void playSfx('spill_powerdown', audioOn);
-    await waitMs(700, gen, signal);
+    await waitMs(500, gen, signal);
     if (!isRunActive(myRunId, signal)) return;
 
-    // 3. HRD TTS await (EQ/Compressor path preserved via speakClipSequentially)
+    // 3. Office Intercom / Loudspeaker announcement (SYSTEM speaker + ANNOUNCER voice -> Bu HRD mouth stays completely still)
     store.setDialogueBanner({
-      speaker: 'HRD',
-      username: 'HRD GALAK',
+      speaker: 'SYSTEM',
+      username: 'SYSTEM',
       text: payload.hrdText,
-      jobTitle: '🚨 SPILL AIB',
+      jobTitle: '📢 PENGUMUMAN KANTOR',
     });
     await speakClipSequentially({
       text: payload.hrdText,
       audioBase64: payload.hrdAudioBase64,
-      role: 'HRD',
+      role: 'ANNOUNCER',
       audioUnlocked: audioOn,
       generation: gen,
       signal,
@@ -930,9 +952,10 @@ async function runSequentialSpill(payload: SpillPlayPayload): Promise<void> {
     if (!isRunActive(myRunId, signal)) return;
     store.setDialogueBanner(null);
 
-    // 4. Button press tick + buzzer/boing/shake sequence
+    // 4. Trigger victim SP3 launch from cubicle right after intercom announcement finishes
     void playSfx('button_press', audioOn);
     void playSfx('spill_boom', audioOn);
+    socket.emit('spill:trigger_eject', { spillId: payload.spillId });
     await waitMs(180, gen, signal);
     if (!isRunActive(myRunId, signal)) return;
     void playSfx('spill_buzzer', audioOn);
@@ -942,25 +965,28 @@ async function runSequentialSpill(payload: SpillPlayPayload): Promise<void> {
     void playSfx('spill_boing', audioOn);
     void playSfx('desk_slam', audioOn);
 
-    // 5. Victim launch handled by LiveStage via lastFxEvent spill_aib (server already emits FX)
-    // Wait for victim flight to complete
+    // 5. Wait for victim flight to complete while watching cubicle launch, then return camera to normal
     await waitMs(1400, gen, signal);
     if (!isRunActive(myRunId, signal)) return;
 
-    // 6. Cleanup + ACK
-    store.setSpillQueued({
-      spillQueued: store.spillQueued,
-      pendingSpillCount: store.pendingSpillCount,
-      pendingSpillSender: store.pendingSpillSender,
+    // 6. Cleanup + reset camera focus to normal + ACK
+    const latest = useGameStore.getState();
+    latest.setSpillCameraFocus(null);
+    latest.setSpillQueued({
+      spillQueued: latest.spillQueued,
+      pendingSpillCount: latest.pendingSpillCount,
+      pendingSpillSender: latest.pendingSpillSender,
       activeSpill: null,
     });
-    store.bumpStageCleanup();
+    latest.bumpStageCleanup();
     activeSpillId = null;
-    store.setSequencerBusy(false);
+    latest.setSequencerBusy(false);
     socket.emit('spill:completed', { spillId: payload.spillId });
   } finally {
     if (myRunId === currentRunId) {
-      useGameStore.getState().setSequencerBusy(false);
+      const st = useGameStore.getState();
+      st.setSpillCameraFocus(null);
+      st.setSequencerBusy(false);
     }
   }
 }
@@ -974,29 +1000,31 @@ async function runSequentialBouquet(payload: BouquetPlayPayload): Promise<void> 
   activePlayingTurnId = null;
   activeBreakId = null;
   activeChaosId = null;
+  activeSpillId = null;
   const gen = getCurrentTtsGeneration();
   const store = useGameStore.getState();
   const audioOn = store.audioUnlocked;
+  store.setSpillCameraFocus(null);
   store.setSequencerBusy(true);
 
-  // Set bouquet visual state (banner phase: HRD sits, blush + heart particles start)
+  // 1. Fase Terkejut (Salting): blush di pipi + pose kaget manis di meja kerja + kamera CLOSEUP_HRD
   store.setBouquetVisual({
     id: payload.id,
     sender: payload.sender,
     replyText: payload.replyText,
-    audioBase64: payload.replyAudioBase64, // use reply audio for subtitle sync
-    phase: 'banner',
+    audioBase64: payload.replyAudioBase64,
+    phase: 'shock',
     startedAtMs: Date.now(),
     phaseStartedAtMs: Date.now(),
     patienceAfter: payload.patienceAfter,
   });
 
   try {
-    // Phase 1: Intercom bell + Announcement TTS (office intercom style)
-    void playSfx('spill_dingdong', audioOn); // intercom bell
-    if (payload.announcementAudioBase64) {
+    // Pengumuman interkom masuk sambil kamera close-up menyorot Bu HRD yang sedang terkejut salting
+    void playSfx('spill_dingdong', audioOn);
+    if (payload.announcementAudioBase64 || payload.announcementText) {
       store.setDialogueBanner({
-        speaker: 'HRD',
+        speaker: 'SYSTEM',
         username: 'SYSTEM',
         text: payload.announcementText,
         jobTitle: '📢 PENGUMUMAN KANTOR',
@@ -1004,68 +1032,60 @@ async function runSequentialBouquet(payload: BouquetPlayPayload): Promise<void> 
       await speakClipSequentially({
         text: payload.announcementText,
         audioBase64: payload.announcementAudioBase64,
-        role: 'HRD',
+        role: 'ANNOUNCER',
         audioUnlocked: audioOn,
         generation: gen,
         signal,
       });
       if (!isRunActive(myRunId, signal)) return;
       store.setDialogueBanner(null);
+    } else {
+      await waitMs(1100, gen, signal);
+      if (!isRunActive(myRunId, signal)) return;
     }
 
-    // Phase 2: Sparkle SFX + HRD shy reply TTS (Audio 2) — THIS STARTS PARALLEL WITH 3D CHOREOGRAPHY
+    // 2 & 3. Fase Ucapan Terima Kasih + Promosi Komisaris Utama (angguk ramah + TTS lembut salting)
     void playBouquetSparkle(audioOn);
+    store.setBouquetPhase('thanks');
     store.setDialogueBanner({
       speaker: 'HRD',
       username: 'BU HRD',
       text: payload.replyText,
-      jobTitle: '💐 SALTING SHY',
+      jobTitle: `💐 @${payload.sender.replace(/^@+/, '')} JADI KOMISARIS UTAMA`,
     });
 
-    // Start 3D choreography phase IMMEDIATELY (parallel with Audio 2)
-    store.setBouquetPhase('running');
-
-    // Run Audio 2 and wait for 3D choreography in parallel
-    // 3D timeline total = 5.4s (run 3.2 + salto 1.1 + return 1.1)
-    const choreographyPromise = waitMs(5400, gen, signal);
-    const audio2Promise = speakClipSequentially({
+    await speakClipSequentially({
       text: payload.replyText,
       audioBase64: payload.replyAudioBase64,
       role: 'HRD',
+      mood: 'shy',
       audioUnlocked: audioOn,
       generation: gen,
       signal,
     });
 
-    // Wait for BOTH to complete (with timeout safety)
-    const [, audio2Ok] = await Promise.all([
-      choreographyPromise,
-      audio2Promise,
-    ]);
-
     if (!isRunActive(myRunId, signal)) return;
     store.setDialogueBanner(null);
 
-    // Phase: Land, place bouquet on desk corner, visible 30s
-    // Timer 30s jalan independen non-blocking di background — jangan blokir sequencer.
-    store.setBouquetPhase('desk');
-    void (async () => {
-      await waitMs(30000, gen, signal);
-      if (!isRunActive(myRunId, signal)) return;
-      const st = useGameStore.getState();
-      if (st.bouquetVisual && st.bouquetVisual.phase === 'desk') {
-        store.setBouquetVisual(null);
-        store.setSequencerBusy(false);
-      }
-    })();
+    // 4. Fase Kecupan Manis (Flying Kiss + partikel love 3D pink melayang ke kamera + SFX lembut)
+    store.setBouquetPhase('kiss');
+    playFlyingKiss(audioOn);
+    await waitMs(1600, gen, signal);
+    if (!isRunActive(myRunId, signal)) return;
 
-    // Tutup subtitle, normalkan kamera, kirim ACK segera tanpa jeda 1.5s bengong
-    store.setSequencerBusy(false);
+    // 5. Cleanup Bersih: hilangkan blush & reset seluruh state buket ke mode pelacakan normal
+    const latest = useGameStore.getState();
+    latest.setDialogueBanner(null);
+    latest.resetBouquetState();
+    latest.bumpStageCleanup();
+    latest.setSequencerBusy(false);
     activeBouquetId = null;
     socket.emit('bouquet:completed', { id: payload.id });
   } finally {
     if (myRunId === currentRunId) {
-      useGameStore.getState().setSequencerBusy(false);
+      const st = useGameStore.getState();
+      st.resetBouquetState();
+      st.setSequencerBusy(false);
     }
   }
 }
@@ -1175,16 +1195,9 @@ export function useGameSocket(): void {
       void runSequentialSpill(payload);
     };
     const onBouquetQueued = (payload: BouquetQueuedPayload) => {
-      const store = useGameStore.getState();
-      store.setBouquetVisual({
+      useGameStore.getState().setBouquetQueuedToast({
         id: payload.id,
         sender: payload.sender,
-        replyText: '',
-        audioBase64: null,
-        phase: 'idle',
-        startedAtMs: Date.now(),
-        phaseStartedAtMs: Date.now(),
-        patienceAfter: store.hrdPatience,
       });
     };
     const onBouquetPlay = (payload: BouquetPlayPayload) => {
@@ -1224,6 +1237,8 @@ export function useGameSocket(): void {
       socket.off('follow:new', onFollowNew);
       socket.off('spill:queued', onSpillQueued);
       socket.off('spill:play', onSpillPlay);
+      socket.off('bouquet:queued', onBouquetQueued);
+      socket.off('bouquet:play', onBouquetPlay);
     };
   }, [setSocketConnected, syncFromServer]);
 }

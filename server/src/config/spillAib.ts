@@ -139,14 +139,40 @@ export function formatSpokenShortName(username: string): string {
   return username.replace(/[^a-zA-Z0-9]/g, '').slice(0, 12) || 'staf';
 }
 
+export function buildSpillAibIntercomNarration(params: {
+  isKarmaSelfEject: boolean;
+  senderUsername: string;
+  victimUsername: string;
+  template: SpillAibTemplate;
+}): { displayText: string; ttsText: string } {
+  const cleanSender = params.senderUsername.replace(/^@+/, '');
+  const cleanVictim = params.victimUsername.replace(/^@+/, '');
+  const spokenSender = formatSpokenShortName(cleanSender);
+  const spokenVictim = formatSpokenShortName(cleanVictim);
+
+  if (params.isKarmaSelfEject) {
+    return {
+      displayText: `Perhatian, ada gift Spill Aib dari @${cleanSender} pas kantor sepi, ternyata @${cleanSender} sendiri ${params.template.spokenClause}`,
+      ttsText: `Perhatian, ada gift Spill Aib dari ${spokenSender} pas kantor sepi, ternyata ${spokenSender} sendiri ${params.template.spokenClause}`,
+    };
+  }
+
+  return {
+    displayText: `Perhatian, ada gift Spill Aib dari @${cleanSender}, katanya @${cleanVictim} ${params.template.spokenClause}`,
+    ttsText: `Perhatian, ada gift Spill Aib dari ${spokenSender}, katanya ${spokenVictim} ${params.template.spokenClause}`,
+  };
+}
+
 export function buildSpillAibAnnouncement(params: {
   isKarmaSelfEject: boolean;
+  senderUsername?: string;
   victimUsername: string;
   template: SpillAibTemplate;
 }): string {
-  if (params.isKarmaSelfEject) {
-    return `Kantor masih sepi malah cepu! Eh lo sendiri ${params.template.spokenClause} Minggir!`;
-  }
-  const shortVictim = formatSpokenShortName(params.victimUsername);
-  return `Woy ada cepu! Si ${shortVictim} ${params.template.spokenClause} Keluar sana!`;
+  return buildSpillAibIntercomNarration({
+    isKarmaSelfEject: params.isKarmaSelfEject,
+    senderUsername: params.senderUsername ?? 'penonton',
+    victimUsername: params.victimUsername,
+    template: params.template,
+  }).displayText;
 }

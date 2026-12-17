@@ -62,7 +62,9 @@ interface StoredLlmOverride {
   model: string;
 }
 
-const LLM_TIMEOUT_MS = 15000;
+/** Timeout request LLM wawancara dinaikkan menjadi 22 detik (22000ms) agar tahan proxy lambat / model reasoning */
+export const LLM_INTERVIEW_TIMEOUT_MS = 22_000;
+const LLM_PING_TIMEOUT_MS = 15_000;
 const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_CUSTOM_MODEL = 'gpt-4o-mini';
 const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
@@ -491,28 +493,406 @@ export function parseResilientHrdJson(
   }
 }
 
-class LlmHttpError extends Error {
-  public readonly status: number;
-  public readonly responseBody: string;
+export interface TokenUsageInfo {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+  [key: string]: unknown;
+}
 
-  constructor(status: number, responseBody: string) {
-    super(`HTTP ${status}: ${responseBody.slice(0, 220)}`);
-    this.status = status;
-    this.responseBody = responseBody;
+class LlmHttpError extends Error {
+  public readonly status: number | null;
+  public readonly responseBody: string;
+  public readonly usage: TokenUsageInfo | null;
+  public readonly durationMs: number;
+  public readonly isTimeout: boolean;
+
+  constructor(params: {
+    message: string;
+    status?: number | null;
+    responseBody?: string;
+    usage?: TokenUsageInfo | null;
+    durationMs: number;
+    isTimeout?: boolean;
+  }) {
+    super(params.message);
+    this.status = params.status ?? null;
+    this.responseBody = params.responseBody ?? '';
+    this.usage = params.usage ?? null;
+    this.durationMs = params.durationMs;
+    this.isTimeout = Boolean(params.isTimeout);
   }
 }
 
 interface OpenAiChatCompletionResponse {
   choices?: Array<{
+    text?: string;
     message?: {
       content?:
         | string
+        | null
         | Array<{
             type?: string;
             text?: string;
           }>;
+      reasoning_content?: string | null;
+      reasoning?: string | null;
     };
   }>;
+  usage?: TokenUsageInfo;
+  error?: unknown;
+}
+
+interface OpenAiFetchResult {
+  content: string;
+  httpStatus: number;
+  usage: TokenUsageInfo | null;
+  durationMs: number;
+  rawBody: string;
+}
+
+function tryExtractUsageFromRawBody(rawBody: string): TokenUsageInfo | null {
+  if (!rawBody) return null;
+  try {
+    const parsed = JSON.parse(rawBody) as {
+      usage?: TokenUsageInfo;
+      usageMetadata?: Record<string, unknown>;
+    };
+    if (parsed && typeof parsed === 'object') {
+      if (parsed.usage && typeof parsed.usage === 'object') {
+        return parsed.usage;
+      }
+      if (parsed.usageMetadata && typeof parsed.usageMetadata === 'object') {
+        return parsed.usageMetadata as TokenUsageInfo;
+      }
+    }
+  } catch {
+    // ignore non-JSON body
+  }
+  return null;
+}
+
+function formatUsageForLog(usage: TokenUsageInfo | null | undefined): string {
+  if (!usage || typeof usage !== 'object') {
+    return 'none';
+  }
+  const p = usage.prompt_tokens;
+  const c = usage.completion_tokens;
+  const t = usage.total_tokens;
+  if (typeof p === 'number' || typeof c === 'number' || typeof t === 'number') {
+    return `prompt=${p ?? '?'}, completion=${c ?? '?'}, total=${t ?? '?'}`;
+  }
+  try {
+    return JSON.stringify(usage);
+  } catch {
+    return 'unserializable';
+  }
+}
+
+function formatRawErrorDetail(err: unknown): string {
+  if (err instanceof LlmHttpError) {
+    return err.responseBody || err.message;
+  }
+  if (err instanceof Error) {
+    const cause = (err as Error & { cause?: unknown }).cause;
+    if (cause instanceof Error) {
+      const code = (cause as Error & { code?: string }).code;
+      return `${err.message} (cause: ${code ? `[${code}] ` : ''}${cause.message})`;
+    }
+    if (cause !== undefined) {
+      return `${err.message} (cause: ${String(cause)})`;
+    }
+    return err.message;
+  }
+  return String(err);
+}
+
+function logLlmErrorDiagnostics(params: {
+  context: 'INTERVIEW' | 'TES_KONEKSI' | 'FORMAT_RETRY';
+  provider: string;
+  endpoint?: string;
+  model: string;
+  err: unknown;
+  fallbackDurationMs: number;
+  fallbackUsage?: TokenUsageInfo | null;
+  fallbackStatus?: number | null;
+  fallbackBody?: string;
+}): void {
+  const { err } = params;
+  const isLlmErr = err instanceof LlmHttpError;
+  const status = isLlmErr ? err.status : (params.fallbackStatus ?? null);
+  const isTimeout =
+    (isLlmErr && err.isTimeout) ||
+    (err instanceof Error && /timeout|aborted/i.test(err.message));
+  const durationMs = isLlmErr ? err.durationMs : params.fallbackDurationMs;
+  const usage = isLlmErr
+    ? (err.usage ?? params.fallbackUsage)
+    : params.fallbackUsage;
+  const rawBody =
+    (isLlmErr && err.responseBody ? err.responseBody : params.fallbackBody) ||
+    formatRawErrorDetail(err);
+
+  const statusLabel =
+    status !== null
+      ? `HTTP ${status}${isTimeout ? ' (TIMEOUT)' : ''}`
+      : isTimeout
+        ? 'TIMEOUT (no HTTP response)'
+        : 'NETWORK/CLIENT_ERROR';
+
+  const compactBody = rawBody.replace(/\s+/g, ' ').trim().slice(0, 1500);
+  const logFn = params.context === 'FORMAT_RETRY' ? console.warn : console.error;
+
+  logFn(
+    `[HRD-AI][${params.context}] Request gagal | provider=${params.provider}${
+      params.endpoint ? ` | endpoint=${params.endpoint}` : ''
+    } | model=${params.model} | status=${statusLabel} | duration=${durationMs}ms | usage=(${formatUsageForLog(
+      usage
+    )}) | errorBody=${compactBody}`
+  );
+}
+
+function extractOpenAiMessageText(
+  data: OpenAiChatCompletionResponse,
+  allowReasoningAsPingFallback = false
+): string {
+  const choice = data?.choices?.[0];
+  const rawContent = choice?.message?.content;
+
+  if (typeof rawContent === 'string' && rawContent.trim()) {
+    return rawContent.trim();
+  }
+
+  if (Array.isArray(rawContent)) {
+    const joined = rawContent
+      .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+      .join('\n')
+      .trim();
+    if (joined) {
+      return joined;
+    }
+  }
+
+  if (typeof choice?.text === 'string' && choice.text.trim()) {
+    return choice.text.trim();
+  }
+
+  if (allowReasoningAsPingFallback) {
+    const reasoning =
+      choice?.message?.reasoning_content ?? choice?.message?.reasoning;
+    if (typeof reasoning === 'string' && reasoning.trim()) {
+      return reasoning.trim();
+    }
+    if (Array.isArray(data?.choices) && data.choices.length > 0) {
+      return 'ok';
+    }
+  }
+
+  return '';
+}
+
+function parseOpenAiRawBody(rawBody: string): {
+  data: OpenAiChatCompletionResponse | null;
+  sseText: string;
+} {
+  try {
+    return {
+      data: JSON.parse(rawBody) as OpenAiChatCompletionResponse,
+      sseText: '',
+    };
+  } catch {
+    // Fallback 1: kalau proxy tetap maksa kirim format SSE (data: {...})
+    if (rawBody.includes('data:')) {
+      let lastUsage: TokenUsageInfo | undefined;
+      const sseText = rawBody
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith('data:') && !line.includes('[DONE]'))
+        .map((line) => {
+          try {
+            const chunk = JSON.parse(line.slice(5).trim());
+            if (chunk?.usage && typeof chunk.usage === 'object') {
+              lastUsage = chunk.usage as TokenUsageInfo;
+            }
+            return (
+              chunk?.choices?.[0]?.delta?.content ??
+              chunk?.choices?.[0]?.message?.content ??
+              chunk?.choices?.[0]?.delta?.reasoning_content ??
+              ''
+            );
+          } catch {
+            return '';
+          }
+        })
+        .join('')
+        .trim();
+      if (sseText) {
+        return {
+          data: lastUsage ? { usage: lastUsage } : null,
+          sseText,
+        };
+      }
+    }
+
+    // Fallback 2: ambil objek JSON { ... } pertama, buang sampah/JSON dobel di belakang
+    const firstBrace = rawBody.indexOf('{');
+    if (firstBrace !== -1) {
+      let depth = 0;
+      let inStr = false;
+      let esc = false;
+      for (let i = firstBrace; i < rawBody.length; i += 1) {
+        const ch = rawBody[i];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (ch === '\\') esc = true;
+          else if (ch === '"') inStr = false;
+          continue;
+        }
+        if (ch === '"') inStr = true;
+        else if (ch === '{') depth += 1;
+        else if (ch === '}') {
+          depth -= 1;
+          if (depth === 0) {
+            try {
+              return {
+                data: JSON.parse(
+                  rawBody.slice(firstBrace, i + 1)
+                ) as OpenAiChatCompletionResponse,
+                sseText: '',
+              };
+            } catch {
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+  return { data: null, sseText: '' };
+}
+
+async function postOpenAiChatPayload(params: {
+  endpoint: string;
+  apiKey: string;
+  body: Record<string, unknown>;
+  timeoutMs: number;
+  allowReasoningAsPingFallback?: boolean;
+}): Promise<OpenAiFetchResult> {
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  let didTimeout = false;
+  let httpStatus: number | null = null;
+  let rawBody = '';
+  let usage: TokenUsageInfo | null = null;
+
+  const timer = setTimeout(() => {
+    didTimeout = true;
+    controller.abort(new Error(`LLM request timeout setelah ${params.timeoutMs}ms`));
+  }, params.timeoutMs);
+
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (params.apiKey) {
+      headers.Authorization = `Bearer ${params.apiKey}`;
+    }
+
+    const res = await fetch(params.endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(params.body),
+      signal: controller.signal,
+    });
+
+    httpStatus = res.status;
+    rawBody = (
+      await res
+        .text()
+        .catch(
+          (readErr) =>
+            `[gagal membaca body HTTP ${res.status}: ${
+              readErr instanceof Error ? readErr.message : String(readErr)
+            }]`
+        )
+    ).trim();
+    usage = tryExtractUsageFromRawBody(rawBody);
+
+    if (!res.ok) {
+      throw new LlmHttpError({
+        message: `HTTP ${res.status}: ${(rawBody || res.statusText).slice(0, 240)}`,
+        status: res.status,
+        responseBody: rawBody || res.statusText,
+        usage,
+        durationMs: Date.now() - startedAt,
+        isTimeout: didTimeout,
+      });
+    }
+
+    const { data, sseText } = parseOpenAiRawBody(rawBody);
+    if (data?.usage && typeof data.usage === 'object') {
+      usage = data.usage;
+    }
+
+    if (sseText) {
+      return {
+        content: sseText,
+        httpStatus,
+        usage,
+        durationMs: Date.now() - startedAt,
+        rawBody,
+      };
+    }
+
+    if (!data) {
+      throw new LlmHttpError({
+        message: `Respons LLM bukan JSON valid (HTTP ${httpStatus}): ${rawBody.slice(0, 180)}`,
+        status: httpStatus,
+        responseBody: rawBody,
+        usage,
+        durationMs: Date.now() - startedAt,
+      });
+    }
+
+    const extracted = extractOpenAiMessageText(
+      data,
+      Boolean(params.allowReasoningAsPingFallback)
+    );
+    if (extracted) {
+      return {
+        content: extracted,
+        httpStatus,
+        usage,
+        durationMs: Date.now() - startedAt,
+        rawBody,
+      };
+    }
+
+    throw new LlmHttpError({
+      message: `Respons chat/completions kosong (HTTP ${httpStatus}, choices[0].message.content tidak ada)`,
+      status: httpStatus,
+      responseBody: rawBody,
+      usage,
+      durationMs: Date.now() - startedAt,
+    });
+  } catch (err) {
+    if (err instanceof LlmHttpError) {
+      throw err;
+    }
+    const durationMs = Date.now() - startedAt;
+    const detail = formatRawErrorDetail(err);
+    throw new LlmHttpError({
+      message: didTimeout
+        ? `LLM timeout setelah ${durationMs}ms (batas ${params.timeoutMs}ms): ${detail}`
+        : `Koneksi LLM gagal (${durationMs}ms): ${detail}`,
+      status: httpStatus,
+      responseBody: rawBody || detail,
+      usage,
+      durationMs,
+      isTimeout: didTimeout,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function fetchOpenAiChatCompletionOnce(params: {
@@ -523,27 +903,14 @@ async function fetchOpenAiChatCompletionOnce(params: {
   userPrompt: string;
   useJsonResponseFormat: boolean;
   timeoutMs?: number;
-}): Promise<string> {
-  const controller = new AbortController();
-  const timeoutMs = params.timeoutMs ?? LLM_TIMEOUT_MS;
-  const timer = setTimeout(() => {
-    controller.abort(new Error(`LLM timeout (${timeoutMs}ms)`));
-  }, timeoutMs);
-
-  try {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-    if (params.apiKey) {
-      headers.Authorization = `Bearer ${params.apiKey}`;
-    }
-
-    const body: Record<string, unknown> = {
-      model: params.model,
-      messages: [
-        {
-          role: 'user',
-          content: `${params.systemPrompt}
+}): Promise<OpenAiFetchResult> {
+  const timeoutMs = params.timeoutMs ?? LLM_INTERVIEW_TIMEOUT_MS;
+  const body: Record<string, unknown> = {
+    model: params.model,
+    messages: [
+      {
+        role: 'user',
+        content: `${params.systemPrompt}
 
     === DATA PELAMAR ===
     ${params.userPrompt}
@@ -554,111 +921,23 @@ async function fetchOpenAiChatCompletionOnce(params: {
     - Field "hrd_reply" WAJIB 1 kalimat utuh, MAKSIMAL 12 KATA (singkat banget biar gak kepotong).
     - Contoh bener: "Gaji 50 juta buat seduh kopi? Lo waras gak sih, keluar sana!"
     - Balas HANYA JSON murni tanpa teks lain.`,
-        },
-      ],
-      temperature: 0.9,
-      max_tokens: 1200,
-      stream: false,
-    };
+      },
+    ],
+    temperature: 0.9,
+    max_tokens: 1200,
+    stream: false,
+  };
 
-    if (params.useJsonResponseFormat) {
-      body.response_format = { type: 'json_object' };
-    }
-
-    const res = await fetch(params.endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-
-    if (!res.ok) {
-      const errText = await res.text().catch(() => res.statusText);
-      throw new LlmHttpError(res.status, errText || res.statusText);
-    }
-
-    const rawBody = (await res.text()).trim();
-    let data: OpenAiChatCompletionResponse | null = null;
-
-    try {
-      data = JSON.parse(rawBody) as OpenAiChatCompletionResponse;
-    } catch {
-      // Fallback 1: kalau proxy tetap maksa kirim format SSE (data: {...})
-      if (rawBody.includes('data:')) {
-        const sseText = rawBody
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter((line) => line.startsWith('data:') && !line.includes('[DONE]'))
-          .map((line) => {
-            try {
-              const chunk = JSON.parse(line.slice(5).trim());
-              return (
-                chunk?.choices?.[0]?.delta?.content ??
-                chunk?.choices?.[0]?.message?.content ??
-                ''
-              );
-            } catch {
-              return '';
-            }
-          })
-          .join('')
-          .trim();
-        if (sseText) return sseText;
-      }
-
-      // Fallback 2: ambil objek JSON { ... } pertama, buang sampah/JSON dobel di belakang
-      const firstBrace = rawBody.indexOf('{');
-      if (firstBrace !== -1) {
-        let depth = 0;
-        let inStr = false;
-        let esc = false;
-        for (let i = firstBrace; i < rawBody.length; i += 1) {
-          const ch = rawBody[i];
-          if (inStr) {
-            if (esc) esc = false;
-            else if (ch === '\\') esc = true;
-            else if (ch === '"') inStr = false;
-            continue;
-          }
-          if (ch === '"') inStr = true;
-          else if (ch === '{') depth += 1;
-          else if (ch === '}') {
-            depth -= 1;
-            if (depth === 0) {
-              data = JSON.parse(
-                rawBody.slice(firstBrace, i + 1)
-              ) as OpenAiChatCompletionResponse;
-              break;
-            }
-          }
-        }
-      }
-    }
-
-    if (!data) {
-      throw new Error(`Respons LLM bukan JSON valid: ${rawBody.slice(0, 140)}`);
-    }
-
-    const rawContent = data?.choices?.[0]?.message?.content;
-
-    if (typeof rawContent === 'string' && rawContent.trim()) {
-      return rawContent.trim();
-    }
-
-    if (Array.isArray(rawContent)) {
-      const joined = rawContent
-        .map((part) => (typeof part?.text === 'string' ? part.text : ''))
-        .join('\n')
-        .trim();
-      if (joined) {
-        return joined;
-      }
-    }
-
-    throw new Error('Respons chat/completions kosong (choices[0].message.content tidak ada)');
-  } finally {
-    clearTimeout(timer);
+  if (params.useJsonResponseFormat) {
+    body.response_format = { type: 'json_object' };
   }
+
+  return await postOpenAiChatPayload({
+    endpoint: params.endpoint,
+    apiKey: params.apiKey,
+    body,
+    timeoutMs,
+  });
 }
 
 async function callCustomOpenAiEndpoint(params: {
@@ -667,7 +946,7 @@ async function callCustomOpenAiEndpoint(params: {
   model: string;
   systemPrompt: string;
   userPrompt: string;
-}): Promise<string> {
+}): Promise<OpenAiFetchResult> {
   const formatCacheKey = `${params.endpoint}::${params.model}`;
   const shouldSendResponseFormat = !unsupportedResponseFormatCache.has(formatCacheKey);
 
@@ -675,7 +954,7 @@ async function callCustomOpenAiEndpoint(params: {
     return await fetchOpenAiChatCompletionOnce({
       ...params,
       useJsonResponseFormat: shouldSendResponseFormat,
-      timeoutMs: LLM_TIMEOUT_MS,
+      timeoutMs: LLM_INTERVIEW_TIMEOUT_MS,
     });
   } catch (err) {
     // Jika endpoint menolak response_format: { type: 'json_object' } (HTTP 400 / 422),
@@ -686,13 +965,21 @@ async function callCustomOpenAiEndpoint(params: {
       (err.status === 400 || err.status === 422)
     ) {
       unsupportedResponseFormatCache.add(formatCacheKey);
+      logLlmErrorDiagnostics({
+        context: 'FORMAT_RETRY',
+        provider: 'custom_openai',
+        endpoint: params.endpoint,
+        model: params.model,
+        err,
+        fallbackDurationMs: err.durationMs,
+      });
       console.info(
         `[HRD-AI] Endpoint menolak response_format JSON (HTTP ${err.status}), retry otomatis tanpa response_format...`
       );
       return await fetchOpenAiChatCompletionOnce({
         ...params,
         useJsonResponseFormat: false,
-        timeoutMs: LLM_TIMEOUT_MS,
+        timeoutMs: LLM_INTERVIEW_TIMEOUT_MS,
       });
     }
     throw err;
@@ -711,6 +998,53 @@ const HALU_OR_JOKING_REGEX =
 const INTERN_INTENT_REGEX =
   /\b(magang|intern|internship|pkl|praktek\s*kerja)\b/i;
 
+const REJECT_FALLBACK_LINES: Record<RejectOutcomeType, readonly string[]> = {
+  REJECTED_GIANT_FIST: [
+    'Hah?! Lamaran ngaco bikin tensi gua naik, makan tuh tinju raksasa SCBD!',
+    'Woy! Modal nekat tanpa skill berani menghadap gua?! Tinju HRD meluncur!',
+    'Dih... jawaban lo bikin emosi jiwa! Rasakan bogem penolakan kantor SCBD!',
+  ],
+  REJECTED_CV_CRUSH: [
+    'Dih... isi CV ngawur begini cuma layak digeprek stempel gagal ATS, minggir!',
+    'Astaga... berkas kosong melompong berani masuk SCBD?! Gua geprek CV lo sekarang!',
+    'Serius lo?! CV berantakan parah begini langsung gua stempel merah raksasa!',
+  ],
+  REJECTED_CRANE_HOOK: [
+    'Serius lo?! Ngelamar kerja kok bercanda, derek proyek SCBD angkut dia keluar!',
+    'Woy! Ruang interview bukan tempat nongkrong, kait derek tarik pelamar ini!',
+    'Hah?! Skill nol besar minta jabatan tinggi, derek kantor angkut keluar sekarang!',
+  ],
+  REJECTED_TORNADO_SPIN: [
+    'Bentar... jawaban lo muter-muter tidak jelas, sekalian gua putar pakai tornado keluar!',
+    'Astaga... ngomong ngalor-ngidul bikin pusing, biar angin tornado SCBD nyapu lo pulang!',
+    'Dih... alasan klise muter terus, langsung gua terbangkan pakai badai tornado kantor!',
+  ],
+  REJECTED_UFO_ABDUCT: [
+    'Astaga... halu lo ketinggian sampai luar angkasa, biar UFO angkut lo keluar orbit!',
+    'Woy! Khayalan gaji selangit tidak cocok di bumi SCBD, UFO bawa dia pergi!',
+    'Hah?! Ngimpi kejauhan lo, panggilan alien sudah jemput lo keluar gedung!',
+  ],
+  REJECTED_BOWLING_STRIKE: [
+    'Woy! Masuk SCBD tidak tahu aturan main?! Bola bowling kantor tendang lo pulang!',
+    'Dih... pelamar mental rebahan begini langsung gua sikat bowling strike keluar pintu!',
+    'Serius lo?! Niat kerja nol persen, siap-siap terpental kena strike bola HRD!',
+  ],
+  REJECTED_EJECT: [
+    'Serius lo?! Ekspektasi setinggi langit skill nol besar, kursi pelontar kirim lo keluar!',
+    'Woy! Minta gaji sultan modal rebahan? Kursi lontar SCBD terbangkan lo sekarang!',
+    'Hah?! Halu tingkat dewa begini langsung gua tekan tombol pelontar keluar atap!',
+  ],
+  REJECTED_TRAPDOOR: [
+    'Hah?! Melamar di SCBD modal bercanda doang? Terjun bebas sana lewat lubang pengangguran!',
+    'Dih... masuk ruangan gua tanpa persiapan, pintu jebakan bawah siap telan lo!',
+    'Woy! Dikira kantor gua warkop?! Silakan nyemplung langsung ke lubang penolakan!',
+  ],
+};
+
+function pickRandomLine(lines: readonly string[]): string {
+  return lines[Math.floor(Math.random() * lines.length)] ?? lines[0];
+}
+
 function rejectReplyForOutcome(outcome: RejectOutcomeType, jobTitleHint?: string): {
   job_title: string;
   hrd_reply: string;
@@ -719,51 +1053,43 @@ function rejectReplyForOutcome(outcome: RejectOutcomeType, jobTitleHint?: string
     case 'REJECTED_GIANT_FIST':
       return {
         job_title: jobTitleHint || 'Korban Tinju HRD',
-        hrd_reply:
-          'Hah?! Lamaran macam apa ini... bikin tensi HRD naik! Rasakan tinju raksasa penolakan SCBD!',
+        hrd_reply: pickRandomLine(REJECT_FALLBACK_LINES.REJECTED_GIANT_FIST),
       };
     case 'REJECTED_CV_CRUSH':
       return {
         job_title: jobTitleHint || 'Digeprek Map CV',
-        hrd_reply:
-          'Dih... isi CV ngawur begini cuma layak digeprek! Stempel raksasa GAGAL ATS, minggir!',
+        hrd_reply: pickRandomLine(REJECT_FALLBACK_LINES.REJECTED_CV_CRUSH),
       };
     case 'REJECTED_CRANE_HOOK':
       return {
         job_title: jobTitleHint || 'Diangkut Derek',
-        hrd_reply:
-          'Serius lo?! Ngelamar kerja kok bercanda... Kait derek proyek SCBD, angkut pelamar ini keluar!',
+        hrd_reply: pickRandomLine(REJECT_FALLBACK_LINES.REJECTED_CRANE_HOOK),
       };
     case 'REJECTED_TORNADO_SPIN':
       return {
         job_title: jobTitleHint || 'Tersapu Tornado',
-        hrd_reply:
-          'Bentar, bentar... jawaban kamu muter-muter tidak jelas! Sekalian saya putar pakai angin tornado keluar gedung!',
+        hrd_reply: pickRandomLine(REJECT_FALLBACK_LINES.REJECTED_TORNADO_SPIN),
       };
     case 'REJECTED_UFO_ABDUCT':
       return {
         job_title: jobTitleHint || 'Dikaburkan UFO',
-        hrd_reply:
-          'Astaga... lo kira ini film alien?! Halu lo ketinggian buat SCBD, UFO tarik keluar orbit!',
+        hrd_reply: pickRandomLine(REJECT_FALLBACK_LINES.REJECTED_UFO_ABDUCT),
       };
     case 'REJECTED_BOWLING_STRIKE':
       return {
         job_title: jobTitleHint || 'Dilempar Bowling',
-        hrd_reply:
-          'Woy! Komentar lo tidak ngerti aturan SCBD?! Bowling strike kantor tendang lo pulang!',
+        hrd_reply: pickRandomLine(REJECT_FALLBACK_LINES.REJECTED_BOWLING_STRIKE),
       };
     case 'REJECTED_EJECT':
       return {
         job_title: jobTitleHint || 'Pemimpi Gaji Halu',
-        hrd_reply:
-          'Serius lo?! Ekspektasi setinggi langit tapi skill nol besar... Kursi pelontar siap kirim kamu keluar atap SCBD!',
+        hrd_reply: pickRandomLine(REJECT_FALLBACK_LINES.REJECTED_EJECT),
       };
     case 'REJECTED_TRAPDOOR':
     default:
       return {
         job_title: jobTitleHint || 'Alumni Pintu Bawah',
-        hrd_reply:
-          'Hah?! Melamar di SCBD modal bercanda doang? Silakan terjun bebas lewat pintu lubang pengangguran!',
+        hrd_reply: pickRandomLine(REJECT_FALLBACK_LINES.REJECTED_TRAPDOOR),
       };
   }
 }
@@ -974,19 +1300,33 @@ async function evaluateViaGeminiFallback(params: {
   apiKey: string;
   model: string;
   userPrompt: string;
-}): Promise<Partial<HrdEvaluationResult>> {
+}): Promise<{
+  parsed: Partial<HrdEvaluationResult>;
+  usage: TokenUsageInfo | null;
+  durationMs: number;
+}> {
   const client = getGenAiClient(params.apiKey);
   if (!client) {
     throw new Error('GEMINI_API_KEY kosong');
   }
 
+  const startedAt = Date.now();
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let didTimeout = false;
   try {
     const timeoutPromise = new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new Error(`Gemini request timeout (${LLM_TIMEOUT_MS}ms)`)),
-        LLM_TIMEOUT_MS
-      );
+      timer = setTimeout(() => {
+        didTimeout = true;
+        reject(
+          new LlmHttpError({
+            message: `Gemini request timeout (${LLM_INTERVIEW_TIMEOUT_MS}ms)`,
+            status: null,
+            responseBody: `Gemini SDK timeout after ${LLM_INTERVIEW_TIMEOUT_MS}ms`,
+            durationMs: Date.now() - startedAt,
+            isTimeout: true,
+          })
+        );
+      }, LLM_INTERVIEW_TIMEOUT_MS);
     });
 
     const apiPromise = client.models.generateContent({
@@ -1013,11 +1353,43 @@ async function evaluateViaGeminiFallback(params: {
     });
 
     const response = await Promise.race([apiPromise, timeoutPromise]);
+    const usageMeta = response.usageMetadata
+      ? ({
+          prompt_tokens: response.usageMetadata.promptTokenCount,
+          completion_tokens: response.usageMetadata.candidatesTokenCount,
+          total_tokens: response.usageMetadata.totalTokenCount,
+        } satisfies TokenUsageInfo)
+      : null;
     const rawText = response.text?.trim();
     if (!rawText) {
-      throw new Error('Empty JSON response from Gemini');
+      throw new LlmHttpError({
+        message: 'Empty JSON response from Gemini',
+        status: 200,
+        responseBody: JSON.stringify(response ?? {}),
+        usage: usageMeta,
+        durationMs: Date.now() - startedAt,
+      });
     }
-    return parseResilientHrdJson(rawText);
+    return {
+      parsed: parseResilientHrdJson(rawText),
+      usage: usageMeta,
+      durationMs: Date.now() - startedAt,
+    };
+  } catch (err) {
+    if (err instanceof LlmHttpError) {
+      throw err;
+    }
+    const statusCandidate =
+      typeof (err as { status?: unknown })?.status === 'number'
+        ? ((err as { status: number }).status ?? null)
+        : null;
+    throw new LlmHttpError({
+      message: err instanceof Error ? err.message : String(err),
+      status: statusCandidate,
+      responseBody: formatRawErrorDetail(err),
+      durationMs: Date.now() - startedAt,
+      isTimeout: didTimeout,
+    });
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -1041,6 +1413,7 @@ export async function evaluateApplicantWithAi(params: {
     );
   }
 
+  const startedAt = Date.now();
   const suggestedReject = peekAntiRepeatRejectOutcome();
   const userPrompt = buildUserEvaluationPrompt({
     username: params.username,
@@ -1051,16 +1424,23 @@ export async function evaluateApplicantWithAi(params: {
     kindHrdBuff: params.kindHrdBuff,
   });
 
+  let lastUsage: TokenUsageInfo | null = null;
+  let lastHttpStatus: number | null = null;
+  let lastRawBody = '';
+
   try {
     if (cfg.providerMode === 'custom_openai') {
-      const rawContent = await callCustomOpenAiEndpoint({
+      const res = await callCustomOpenAiEndpoint({
         endpoint: cfg.normalizedEndpoint,
         apiKey: cfg.apiKey,
         model: cfg.model,
         systemPrompt: HRD_SYSTEM_PROMPT,
         userPrompt,
       });
-      const parsed = parseResilientHrdJson(rawContent);
+      lastUsage = res.usage;
+      lastHttpStatus = res.httpStatus;
+      lastRawBody = res.content;
+      const parsed = parseResilientHrdJson(res.content);
       return finalizeParsedEvaluation({
         parsed,
         suggestedReject,
@@ -1074,13 +1454,14 @@ export async function evaluateApplicantWithAi(params: {
     }
 
     // Legacy Gemini SDK fallback jika user hanya mengisi GEMINI_API_KEY lama
-    const parsed = await evaluateViaGeminiFallback({
+    const geminiRes = await evaluateViaGeminiFallback({
       apiKey: cfg.geminiApiKey,
       model: cfg.geminiModel,
       userPrompt,
     });
+    lastUsage = geminiRes.usage;
     return finalizeParsedEvaluation({
-      parsed,
+      parsed: geminiRes.parsed,
       suggestedReject,
       source: 'gemini',
       username: params.username,
@@ -1090,9 +1471,20 @@ export async function evaluateApplicantWithAi(params: {
       kindHrdBuff: params.kindHrdBuff,
     });
   } catch (err) {
+    logLlmErrorDiagnostics({
+      context: 'INTERVIEW',
+      provider: cfg.providerMode,
+      endpoint:
+        cfg.providerMode === 'custom_openai' ? cfg.normalizedEndpoint : undefined,
+      model: cfg.providerMode === 'custom_openai' ? cfg.model : cfg.geminiModel,
+      err,
+      fallbackDurationMs: Date.now() - startedAt,
+      fallbackUsage: lastUsage,
+      fallbackStatus: lastHttpStatus,
+      fallbackBody: lastRawBody,
+    });
     console.warn(
-      `[HRD-AI] Fallback mulus ke generator lokal (${cfg.providerMode}):`,
-      err instanceof Error ? err.message : String(err)
+      `[HRD-AI] Fallback otomatis ke template dialog galak lokal untuk @${params.username} agar panggung tetap jalan.`
     );
     return generateLocalFallback(
       params.username,
@@ -1122,15 +1514,6 @@ export async function testLlmConnection(override?: {
       : current.model;
 
   const startedAt = Date.now();
-  const sampleComment =
-    'Saya melamar posisi Staf Accounting, pengalaman 2 tahun Excel & pajak, ekspektasi gaji 6 juta';
-  const suggestedReject = peekAntiRepeatRejectOutcome();
-  const userPrompt = buildUserEvaluationPrompt({
-    username: 'tes_kandidat',
-    comment: sampleComment,
-    hrdPatience: 85,
-    suggestedReject,
-  });
 
   if (rawBaseUrl || apiKey) {
     let endpoint = '';
@@ -1147,82 +1530,129 @@ export async function testLlmConnection(override?: {
     }
 
     const modelToUse = rawModel || DEFAULT_CUSTOM_MODEL;
+    // Ping super ringan tanpa response_format sesuai spesifikasi
+    const pingPayload: Record<string, unknown> = {
+      model: modelToUse,
+      messages: [{ role: 'user', content: 'balas ok' }],
+      max_tokens: 16,
+      stream: false,
+    };
+
     try {
-      const rawContent = await callCustomOpenAiEndpoint({
+      const pingRes = await postOpenAiChatPayload({
         endpoint,
         apiKey,
-        model: modelToUse,
-        systemPrompt: HRD_SYSTEM_PROMPT,
-        userPrompt,
+        body: pingPayload,
+        timeoutMs: LLM_PING_TIMEOUT_MS,
+        allowReasoningAsPingFallback: true,
       });
-      const parsed = parseResilientHrdJson(rawContent);
-      const evaluated = finalizeParsedEvaluation({
-        parsed,
-        suggestedReject,
-        source: 'custom_llm',
-        username: 'tes_kandidat',
-        comment: sampleComment,
-        recordHistory: false,
-      });
-      const latencyMs = Date.now() - startedAt;
+      const preview = pingRes.content.replace(/\s+/g, ' ').trim().slice(0, 60);
+      const usageNote = pingRes.usage ? ` | token: ${formatUsageForLog(pingRes.usage)}` : '';
+      console.info(
+        `[HRD-AI][TES_KONEKSI] Ping OK | endpoint=${endpoint} | model=${modelToUse} | status=HTTP ${pingRes.httpStatus} | duration=${pingRes.durationMs}ms | usage=(${formatUsageForLog(
+          pingRes.usage
+        )}) | reply="${preview}"`
+      );
       return {
         ok: true,
         provider: 'custom_openai',
         endpoint,
         model: modelToUse,
-        latencyMs,
-        message: `Koneksi berhasil (${latencyMs} ms) → ${evaluated.outcome}: "${evaluated.hrd_reply}"`,
-        sampleReply: {
-          outcome: evaluated.outcome,
-          job_title: evaluated.job_title,
-          hrd_reply: evaluated.hrd_reply,
-        },
+        latencyMs: pingRes.durationMs,
+        message: `Koneksi berhasil (${pingRes.durationMs} ms${usageNote}) → "${preview}"`,
       };
     } catch (err) {
-      const latencyMs = Date.now() - startedAt;
+      const latencyMs =
+        err instanceof LlmHttpError ? err.durationMs : Date.now() - startedAt;
+      logLlmErrorDiagnostics({
+        context: 'TES_KONEKSI',
+        provider: 'custom_openai',
+        endpoint,
+        model: modelToUse,
+        err,
+        fallbackDurationMs: latencyMs,
+      });
+      const statusPrefix =
+        err instanceof LlmHttpError && err.status !== null
+          ? `[HTTP ${err.status}] `
+          : '';
+      const rawSnippet =
+        err instanceof LlmHttpError && err.responseBody
+          ? err.responseBody.replace(/\s+/g, ' ').trim().slice(0, 180)
+          : err instanceof Error
+            ? err.message
+            : String(err);
       return {
         ok: false,
         provider: 'custom_openai',
         endpoint,
         model: modelToUse,
         latencyMs,
-        message: `Gagal menghubungi LLM (${latencyMs} ms): ${
-          err instanceof Error ? err.message : String(err)
-        }`,
+        message: `Gagal menghubungi LLM (${latencyMs} ms): ${statusPrefix}${rawSnippet}`,
       };
     }
   }
 
   if (current.geminiApiKey) {
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const parsed = await evaluateViaGeminiFallback({
-        apiKey: current.geminiApiKey,
+      const client = getGenAiClient(current.geminiApiKey);
+      if (!client) {
+        throw new Error('GEMINI_API_KEY kosong');
+      }
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () =>
+            reject(
+              new LlmHttpError({
+                message: `Gemini ping timeout (${LLM_PING_TIMEOUT_MS}ms)`,
+                status: null,
+                responseBody: `Gemini ping timeout after ${LLM_PING_TIMEOUT_MS}ms`,
+                durationMs: Date.now() - startedAt,
+                isTimeout: true,
+              })
+            ),
+          LLM_PING_TIMEOUT_MS
+        );
+      });
+      const apiPromise = client.models.generateContent({
         model: current.geminiModel,
-        userPrompt,
+        contents: 'balas ok',
+        config: {
+          maxOutputTokens: 16,
+        },
       });
-      const evaluated = finalizeParsedEvaluation({
-        parsed,
-        suggestedReject,
-        source: 'gemini',
-        username: 'tes_kandidat',
-        comment: sampleComment,
-        recordHistory: false,
-      });
+      const response = await Promise.race([apiPromise, timeoutPromise]);
       const latencyMs = Date.now() - startedAt;
+      const usageMeta: TokenUsageInfo | null = response.usageMetadata
+        ? {
+            prompt_tokens: response.usageMetadata.promptTokenCount,
+            completion_tokens: response.usageMetadata.candidatesTokenCount,
+            total_tokens: response.usageMetadata.totalTokenCount,
+          }
+        : null;
+      const preview = (response.text ?? 'ok').replace(/\s+/g, ' ').trim().slice(0, 60) || 'ok';
+      console.info(
+        `[HRD-AI][TES_KONEKSI] Gemini Ping OK | model=${current.geminiModel} | duration=${latencyMs}ms | usage=(${formatUsageForLog(
+          usageMeta
+        )}) | reply="${preview}"`
+      );
       return {
         ok: true,
         provider: 'gemini_fallback',
         model: current.geminiModel,
         latencyMs,
-        message: `Fallback Gemini aktif (${latencyMs} ms) → ${evaluated.outcome}: "${evaluated.hrd_reply}"`,
-        sampleReply: {
-          outcome: evaluated.outcome,
-          job_title: evaluated.job_title,
-          hrd_reply: evaluated.hrd_reply,
-        },
+        message: `Fallback Gemini aktif (${latencyMs} ms) → "${preview}"`,
       };
     } catch (err) {
       const latencyMs = Date.now() - startedAt;
+      logLlmErrorDiagnostics({
+        context: 'TES_KONEKSI',
+        provider: 'gemini_fallback',
+        model: current.geminiModel,
+        err,
+        fallbackDurationMs: latencyMs,
+      });
       return {
         ok: false,
         provider: 'gemini_fallback',
@@ -1232,6 +1662,8 @@ export async function testLlmConnection(override?: {
           err instanceof Error ? err.message : String(err)
         }`,
       };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 

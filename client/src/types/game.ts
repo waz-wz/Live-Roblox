@@ -248,6 +248,7 @@ export interface CommissionerInfo {
   displayName: string;
   avatarUrl?: string;
   totalCoins: number;
+  badgeLabel?: string;
 }
 
 export interface EventLogEntry {
@@ -299,7 +300,7 @@ export interface TurnPlayPayload {
 }
 
 export interface DialogueBannerState {
-  speaker: 'APPLICANT' | 'HRD';
+  speaker: 'APPLICANT' | 'HRD' | 'SYSTEM';
   username: string;
   text: string;
   jobTitle?: string;
@@ -361,6 +362,8 @@ export interface ServerGameState {
   lastEventLog: EventLogEntry | null;
   eventLogs: EventLogEntry[];
   lastFxEvent: StageFxEvent | null;
+  bouquetQueue?: { id: string; sender: string; timestamp: number }[];
+  activeBouquet?: { id: string; sender: string; timestamp: number } | null;
 }
 
 export type LlmProviderMode = 'custom_openai' | 'gemini_fallback' | 'local_only';

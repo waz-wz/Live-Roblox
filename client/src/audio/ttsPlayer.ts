@@ -125,9 +125,10 @@ export function getCurrentTtsGeneration(): number {
 
 async function playBase64ViaWebAudio(
   base64: string,
-  role: 'APPLICANT' | 'HRD',
+  role: 'APPLICANT' | 'HRD' | 'ANNOUNCER',
   gen: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  mood?: 'shy' | 'galak'
 ): Promise<boolean> {
   if (signal?.aborted || gen !== sequenceGeneration) return true;
 
@@ -168,11 +169,10 @@ async function playBase64ViaWebAudio(
       source.buffer = audioBuffer;
       const fxNodes: AudioNode[] = [];
 
-      if (role === 'HRD') {
-        // Web Audio API Vocal Chain khusus Bu HRD:
-        // High-pass ~95Hz buang dengung bawah -> peaking EQ +2.5dB di 2800Hz Q1.1
-        // (presence/judes lebih menonjol) -> DynamicsCompressor tebal & kon 김용태
-        // -> makeup gain agar suara padat, keras, dan gak lemes.
+      if (role === 'HRD' && mood !== 'shy') {
+        // Web Audio API Vocal Chain khusus Bu HRD Galak:
+        // High-pass ~95Hz buang dengung bawah -> peaking EQ +3.0dB di 2850Hz Q1.15
+        // (presence/judes tajam menonjol) -> DynamicsCompressor tebal -> makeup gain.
         try {
           const now = audioCtx.currentTime;
           const hpFilter = audioCtx.createBiquadFilter();
@@ -182,9 +182,9 @@ async function playBase64ViaWebAudio(
 
           const presenceFilter = audioCtx.createBiquadFilter();
           presenceFilter.type = 'peaking';
-          presenceFilter.frequency.setValueAtTime(2800, now);
-          presenceFilter.Q.setValueAtTime(1.1, now);
-          presenceFilter.gain.setValueAtTime(2.5, now);
+          presenceFilter.frequency.setValueAtTime(2850, now);
+          presenceFilter.Q.setValueAtTime(1.15, now);
+          presenceFilter.gain.setValueAtTime(3.0, now);
 
           const compressor = audioCtx.createDynamicsCompressor();
           compressor.threshold.setValueAtTime(-20, now);
@@ -212,6 +212,9 @@ async function playBase64ViaWebAudio(
           fxNodes.length = 0;
           source.connect(audioCtx.destination);
         }
+      } else if (role === 'ANNOUNCER') {
+        // Interkom / pengumuman: raw tanpa FX vocal chain
+        source.connect(audioCtx.destination);
       } else {
         source.connect(audioCtx.destination);
       }
@@ -395,14 +398,16 @@ async function playBase64ViaHtmlAudio(
 
 async function playWebSpeechFallback(
   text: string,
-  role: 'APPLICANT' | 'HRD',
+  role: 'APPLICANT' | 'HRD' | 'ANNOUNCER',
   gen: number,
   gender: ApplicantGender = 'male',
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  mood?: 'shy' | 'galak'
 ): Promise<void> {
   if (signal?.aborted || gen !== sequenceGeneration) return;
 
-  const spokenText = role === 'HRD' ? shapeHrdFallbackText(text) : text.trim();
+  const spokenText =
+    role === 'HRD' && mood !== 'shy' ? shapeHrdFallbackText(text) : text.trim();
   if (!spokenText) return;
 
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -459,10 +464,20 @@ async function playWebSpeechFallback(
     try {
       utterance.lang = 'id-ID';
 
-      if (role === 'HRD') {
-        // Prosody galak khusus fallback Bu HRD (cepat, tajam, judes — tidak pernah datar 1.0/1.0)
-        utterance.rate = 1.24;
-        utterance.pitch = 1.28;
+      if (role === 'ANNOUNCER') {
+        // Penyiar Interkom: kecepatan normal & jelas
+        utterance.rate = 1.0;
+        utterance.pitch = 0.96;
+        utterance.volume = 0.98;
+      } else if (role === 'HRD' && mood === 'shy') {
+        // Mode Salting Buket Bu HRD: lembut, ramah, tidak ngegas
+        utterance.rate = 1.03;
+        utterance.pitch = 1.12;
+        utterance.volume = 0.96;
+      } else if (role === 'HRD') {
+        // Prosody galak Bu HRD (~1.25x cepat, tajam, ketus)
+        utterance.rate = 1.25;
+        utterance.pitch = 1.24;
         utterance.volume = 1.0;
       } else if (gender === 'female') {
         // Pelamar Wanita: pitch lembut natural agar tetap kontras dari Bu HRD
@@ -479,9 +494,12 @@ async function playWebSpeechFallback(
       const voices = window.speechSynthesis.getVoices();
       const idVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('id'));
       const wantFemale = role === 'HRD' || gender === 'female';
+      const isAnnouncer = role === 'ANNOUNCER';
       const matchedVoice =
         idVoices.find((v) =>
-          wantFemale
+          isAnnouncer
+            ? /ardi|male|pria|laki|andika/i.test(v.name)
+            : wantFemale
             ? /gadis|female|wanita|perempuan|damayanti/i.test(v.name)
             : /ardi|male|pria|laki|andika/i.test(v.name)
         ) ?? idVoices[0];
@@ -542,13 +560,14 @@ export async function waitMs(
 export async function speakClipSequentially(params: {
   text: string;
   audioBase64: string | null;
-  role: 'APPLICANT' | 'HRD';
+  role: 'APPLICANT' | 'HRD' | 'ANNOUNCER';
   gender?: ApplicantGender;
+  mood?: 'shy' | 'galak';
   audioUnlocked: boolean;
   generation: number;
   signal?: AbortSignal;
 }): Promise<void> {
-  const { text, audioBase64, role, gender, audioUnlocked, generation, signal } =
+  const { text, audioBase64, role, gender, mood, audioUnlocked, generation, signal } =
     params;
   if (signal?.aborted || generation !== sequenceGeneration) return;
 
@@ -568,7 +587,8 @@ export async function speakClipSequentially(params: {
       audioBase64,
       role,
       generation,
-      signal
+      signal,
+      mood
     );
     if (okWebAudio || signal?.aborted || generation !== sequenceGeneration) {
       return;
@@ -585,7 +605,7 @@ export async function speakClipSequentially(params: {
   }
 
   if (signal?.aborted || generation !== sequenceGeneration) return;
-  await playWebSpeechFallback(text, role, generation, gender, signal);
+  await playWebSpeechFallback(text, role, generation, gender, signal, mood);
 }
 
 /**

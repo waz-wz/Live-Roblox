@@ -54,6 +54,7 @@ import {
   WALKWAY_X,
   WALL_HEIGHT,
   WATER_DISPENSER_POS,
+  hrdWorldPos,
   type Vec3,
 } from '../../scene/layoutConstants';
 import { useRef } from 'react';
@@ -74,6 +75,7 @@ function CrowdJumpCharacter({
   fxId,
   position,
   rotation,
+  cubiclePos,
 }: {
   employee: EmployeeSlot | null;
   scale?: number;
@@ -85,40 +87,49 @@ function CrowdJumpCharacter({
   fxId: string | null;
   position?: Vec3;
   rotation?: [number, number, number];
+  cubiclePos: Vec3;
 }) {
   const charRef = useRef<THREE.Group>(null);
-  const lastFxIdRef = useRef<string | null>(null);
-  const jumpStartRef = useRef(0);
+  const waveRef = useRef({ active: false, progress: 0, baseYaw: 0 });
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05);
     const ch = charRef.current;
     if (!ch) return;
-    const isTrigger =
-      (fxType === 'rejected_trapdoor' ||
-        fxType === 'rejected_eject' ||
-        fxType === 'rejected_giant_fist' ||
-        fxType === 'rejected_cv_crush' ||
-        fxType === 'rejected_crane_hook' ||
-        fxType === 'rejected_tornado_spin' ||
-        fxType === 'rejected_ufo_abduct' ||
-        fxType === 'rejected_bowling_strike' ||
-        fxType === 'hired' ||
-        fxType === 'ordal' ||
-        fxType === 'spill_aib') &&
-      fxId &&
-      fxId !== lastFxIdRef.current;
-    if (isTrigger) {
-      lastFxIdRef.current = fxId;
-      jumpStartRef.current = performance.now();
+
+    // Animasi getar/lompat karyawan kantor pada outcome (REJECT & ACCEPTED) dihapus total:
+    // karyawan tetap idle/typing tenang. Hanya wave reaksi saat Bu HRD melewati kubikel yang dipertahankan.
+    const jumpY = 0;
+
+    // --- Bouquet Grand Tour wave reaction ---
+    // Trigger when HRD passes within 2.2 units of this cubicle (zero setState, ref-only)
+    const dx = hrdWorldPos.x - cubiclePos[0];
+    const dz = hrdWorldPos.z - cubiclePos[2];
+    const dist = Math.hypot(dx, dz);
+    const waveZone = dist < 2.2;
+
+    if (waveZone && !waveRef.current.active) {
+      waveRef.current.active = true;
+      waveRef.current.progress = 0;
+      waveRef.current.baseYaw = ch.rotation.y;
     }
-    const elapsed = (performance.now() - jumpStartRef.current) / 1000;
-    const p = Math.min(elapsed / CROWD_JUMP_DURATION, 1);
-    const jumpY = p >= 1 ? 0 : Math.sin(p * Math.PI) * 0.34 * (1 - p * 0.3);
-    const basePos = position ?? [0, 0, 0];
-    ch.position.set(basePos[0], basePos[1] + jumpY, basePos[2]);
-    if (rotation) ch.rotation.set(rotation[0], rotation[1], rotation[2]);
-    if (p < 1) ch.rotation.z = rotation ? rotation[2] + Math.sin(p * Math.PI * 4) * 0.12 : Math.sin(p * Math.PI * 4) * 0.12;
-    else ch.rotation.z = THREE.MathUtils.lerp(ch.rotation.z, rotation ? rotation[2] : 0, dt * 8);
+    if (waveRef.current.active) {
+      waveRef.current.progress = Math.min(1, waveRef.current.progress + dt * 3.5);
+      const wp = waveRef.current.progress;
+      // Small hop + head turn toward HRD
+      const hop = Math.sin(wp * Math.PI) * 0.18;
+      const lookAtHRD = Math.atan2(hrdWorldPos.x - cubiclePos[0], hrdWorldPos.z - cubiclePos[2]);
+      let yawDelta = lookAtHRD - waveRef.current.baseYaw;
+      while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
+      while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
+      yawDelta = THREE.MathUtils.lerp(0, yawDelta, Math.sin(wp * Math.PI));
+      ch.position.set(cubiclePos[0], cubiclePos[1] + jumpY + hop, cubiclePos[2]);
+      ch.rotation.y = waveRef.current.baseYaw + yawDelta;
+      if (wp >= 1) waveRef.current.active = false;
+    } else {
+      const basePos = position ?? [0, 0, 0];
+      ch.position.set(basePos[0], basePos[1] + jumpY, basePos[2]);
+      if (rotation) ch.rotation.set(rotation[0], rotation[1], rotation[2]);
+    }
   });
   return (
     <group ref={charRef} position={position} rotation={rotation}>
@@ -359,10 +370,10 @@ const G = {
   floorFront: boxGeo(ROOM_W, 0.4, 3.2),
   floorFrontExt: boxGeo(ROOM_W, 0.4, FRONT_LOBBY_Z - 6.25),
   floorSide: boxGeo(ROOM_HALF_WIDTH - 1.05, 0.4, 1.9),
-  rug: planeGeo(4.3, 2.55),
-  runnerWalkway: planeGeo(WALKWAY_HALF_WIDTH * 1.6, 2.95),
+  rug: planeGeo(4.3, 2.02),
+  runnerWalkway: planeGeo(WALKWAY_HALF_WIDTH * 1.6, 2.2),
   runnerHall: planeGeo(0.8, 7.0),
-  runnerEntrance: planeGeo(2.55, 0.92),
+  runnerEntrance: planeGeo(1.54, 0.92),
 
   // Trapdoor pit
   pitFrontBack: boxGeo(2.12, 4.0, 0.08),
@@ -698,8 +709,8 @@ function EntrancePortal() {
   const [ex, , ez] = ENTRANCE_DOOR_POS;
   return (
     <group>
-      {/* Red arrival carpet from the door toward the interview chair */}
-      <mesh position={[ex - 0.15, 0.006, ez]} rotation={[-Math.PI / 2, 0, 0]} geometry={G.runnerEntrance} material={M.runnerEntrance} />
+      {/* Red arrival carpet at doorway (shortened cleanly so it never touches CAUTION: PENGANGGURAN trapdoor frame) */}
+      <mesh receiveShadow position={[ex + 0.24, 0.006, ez]} rotation={[-Math.PI / 2, 0, 0]} geometry={G.runnerEntrance} material={M.runnerEntrance} />
       <group position={[ex, 0, ez]}>
         <mesh position={[0, 1.3, -0.7]} geometry={G.portalPost} material={M.windowFrame} />
         <mesh position={[0, 1.3, 0.7]} geometry={G.portalPost} material={M.windowFrame} />
@@ -865,9 +876,9 @@ function CubicleUnit({
 
   return (
     <group position={position}>
-      <mesh position={[0, 0.55, -0.44]} geometry={G.partition} material={M.partition} />
+      <mesh castShadow receiveShadow position={[0, 0.55, -0.44]} geometry={G.partition} material={M.partition} />
       <mesh position={[0, 1.13, -0.44]} geometry={G.trim} material={accentMats[index % accentMats.length]} />
-      <mesh position={[0, 0.52, -0.15]} geometry={G.deskSurface} material={M.deskSurface} />
+      <mesh castShadow receiveShadow position={[0, 0.52, -0.15]} geometry={G.deskSurface} material={M.deskSurface} />
       <mesh position={[-0.48, 0.25, -0.15]} geometry={G.deskLeg} material={M.deskLeg} />
       <mesh position={[0.48, 0.25, -0.15]} geometry={G.deskLeg} material={M.deskLeg} />
       <mesh position={[0, 0.78, -0.28]} geometry={G.monitor} material={M.monitor} />
@@ -896,6 +907,11 @@ function CubicleUnit({
               hasLanyard
               fxType={fxType ?? null}
               fxId={fxId ?? null}
+              cubiclePos={[
+                position[0] + CUBICLE_SEAT_OFFSET[0],
+                position[1] + CUBICLE_SEAT_OFFSET[1],
+                position[2] + CUBICLE_SEAT_OFFSET[2],
+              ]}
             />
           )}
           {nameplateMat && (
@@ -933,35 +949,36 @@ export function OfficeEnvironment({
     <group>
       {/* --- Floors (fixed colliders) around the trapdoor opening x[-1.05,1.05] z[1.15,3.05] --- */}
       <RigidBody type="fixed" colliders="cuboid" friction={0.8}>
-        <mesh position={[0, -0.2, -0.6]} geometry={G.floorExec} material={TEX.porcelain} />
+        <mesh receiveShadow position={[0, -0.2, -0.6]} geometry={G.floorExec} material={TEX.porcelain} />
       </RigidBody>
       <RigidBody type="fixed" colliders="cuboid" friction={0.8}>
-        <mesh position={[0, -0.2, (GLASS_WALL_Z + BACK_WALL_Z) / 2]} geometry={G.floorHall} material={TEX.wood} />
+        <mesh receiveShadow position={[0, -0.2, (GLASS_WALL_Z + BACK_WALL_Z) / 2]} geometry={G.floorHall} material={TEX.wood} />
       </RigidBody>
       <RigidBody type="fixed" colliders="cuboid" friction={0.8}>
-        <mesh position={[0, -0.2, 4.65]} geometry={G.floorFront} material={TEX.porcelain} />
+        <mesh receiveShadow position={[0, -0.2, 4.65]} geometry={G.floorFront} material={TEX.porcelain} />
       </RigidBody>
       <RigidBody type="fixed" colliders="cuboid" friction={0.8}>
-        <mesh position={[-(ROOM_HALF_WIDTH + 1.05) / 2, -0.2, 2.1]} geometry={G.floorSide} material={TEX.porcelain} />
+        <mesh receiveShadow position={[-(ROOM_HALF_WIDTH + 1.05) / 2, -0.2, 2.1]} geometry={G.floorSide} material={TEX.porcelain} />
       </RigidBody>
       <RigidBody type="fixed" colliders="cuboid" friction={0.8}>
-        <mesh position={[(ROOM_HALF_WIDTH + 1.05) / 2, -0.2, 2.1]} geometry={G.floorSide} material={TEX.porcelain} />
+        <mesh receiveShadow position={[(ROOM_HALF_WIDTH + 1.05) / 2, -0.2, 2.1]} geometry={G.floorSide} material={TEX.porcelain} />
       </RigidBody>
       {/* Visual-only lobby floor (CLOSEUP_APPLICANT backdrop) */}
-      <mesh position={[0, -0.2, (6.25 + FRONT_LOBBY_Z) / 2]} geometry={G.floorFrontExt} material={TEX.porcelain} />
+      <mesh receiveShadow position={[0, -0.2, (6.25 + FRONT_LOBBY_Z) / 2]} geometry={G.floorFrontExt} material={TEX.porcelain} />
 
-      {/* Executive rug + walkway runners + hall center aisle runner */}
-      <mesh position={[0, 0.006, -0.78]} rotation={[-Math.PI / 2, 0, 0]} geometry={G.rug} material={TEX.rug} />
+      {/* Executive rug + walkway runners + hall center aisle runner (shifted -Z for clean gap before trapdoor frame) */}
+      <mesh receiveShadow position={[0, 0.006, -1.08]} rotation={[-Math.PI / 2, 0, 0]} geometry={G.rug} material={TEX.rug} />
       {[-1, 1].map((side) => (
         <mesh
           key={side}
-          position={[side * WALKWAY_X, 0.009, -0.875]}
+          receiveShadow
+          position={[side * WALKWAY_X, 0.009, -1.25]}
           rotation={[-Math.PI / 2, 0, 0]}
           geometry={G.runnerWalkway}
           material={M.runnerExec}
         />
       ))}
-      <mesh position={[0, 0.007, -5.95]} rotation={[-Math.PI / 2, 0, 0]} geometry={G.runnerHall} material={M.runnerHall} />
+      <mesh receiveShadow position={[0, 0.007, -5.95]} rotation={[-Math.PI / 2, 0, 0]} geometry={G.runnerHall} material={M.runnerHall} />
 
       {/* Trapdoor Pit Visual Shaft ("PENGANGGURAN") */}
       <group position={[TRAPDOOR_CENTER[0], 0, TRAPDOOR_CENTER[2]]}>
@@ -1056,6 +1073,7 @@ export function OfficeEnvironment({
             hasBroom
             fxType={fxType}
             fxId={fxId}
+            cubiclePos={pos}
           />
         );
       })}

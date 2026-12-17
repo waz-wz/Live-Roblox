@@ -82,7 +82,7 @@ body,
   }
   50% {
     transform: scaleY(1.08);
-    filter: brightness(1.38) drop-shadow(0 0 8px rgba(244, 114, 182, 0.85));
+    filter: brightness(1.38) drop-shadow(0 0 8px rgba(45, 212, 191, 0.85));
   }
 }
 

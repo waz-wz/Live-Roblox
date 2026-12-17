@@ -124,6 +124,16 @@ export interface SpillAckPayload {
   spillId: string;
 }
 
+export interface PendingSpillAibItem {
+  id: string;
+  senderUsername: string;
+  shirtColor: string;
+  gender: ApplicantGender;
+  appearanceSeed: string;
+  profilePictureUrl?: string;
+  timestamp: number;
+}
+
 export interface BouquetQueuedPayload {
   id: string;
   sender: string;
@@ -188,6 +198,30 @@ export interface StageFxEvent {
   timestamp: number;
 }
 
+export type ApplicantPrefetchStatus = 'idle' | 'pending' | 'ready' | 'failed';
+
+export interface PrefetchedDecisionData {
+  outcome: TurnOutcomeType;
+  jobTitle: string;
+  hrdReply: string;
+  patienceDelta: number;
+  aiSource: AiDecisionSource;
+  usedKindHrdBuff: boolean;
+  applicantSpokenText: string;
+  bypassLogMessage?: string;
+}
+
+export interface PrefetchedAudioData {
+  applicantAudioBase64: string | null;
+  hrdAudioBase64: string | null;
+}
+
+export interface PrefetchedTurnBundle {
+  cacheKey: string;
+  decision: PrefetchedDecisionData;
+  audio: PrefetchedAudioData;
+}
+
 export interface ApplicantItem {
   id: string;
   username: string;
@@ -205,6 +239,12 @@ export interface ApplicantItem {
   coins?: number;
   priority: number;
   joinedAt: number;
+  prefetchStatus?: ApplicantPrefetchStatus;
+  prefetchedDecision?: PrefetchedDecisionData;
+  prefetchedAudio?: PrefetchedAudioData;
+  prefetchPromise?: Promise<PrefetchedTurnBundle>;
+  prefetchCacheKey?: string;
+  prefetchToken?: string;
 }
 
 export interface EmployeeSlot {
@@ -224,6 +264,7 @@ export interface CommissionerInfo {
   displayName: string;
   avatarUrl?: string;
   totalCoins: number;
+  badgeLabel?: string;
 }
 
 export interface EventLogEntry {
@@ -316,6 +357,7 @@ export interface ServerGameState {
   spillQueued: boolean;
   pendingSpillCount: number;
   pendingSpillSender: string | null;
+  pendingSpillAibs: PendingSpillAibItem[];
   activeSpill: ActiveSpillPublicState | null;
   kindHrdBuffRemaining: number;
   followerCount: number;

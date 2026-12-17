@@ -1,7 +1,7 @@
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import type { ApplicantGender } from '../types/game.js';
 
-export type TtsRole = 'APPLICANT' | 'HRD';
+export type TtsRole = 'APPLICANT' | 'HRD' | 'ANNOUNCER';
 
 export type HrdVoiceStyle = 'NYABLAK_GALAK' | 'BOS_KILLER';
 
@@ -68,31 +68,37 @@ export function resolveVoiceProsody(
 ): VoiceProsodyConfig {
   const h = hashSeed(seed || `${Date.now()}-${Math.random()}`);
 
+  if (role === 'ANNOUNCER') {
+    // Interkom / pengumuman kantor: suara pria `id-ID-ArdiNeural`, nada datar netral
+    return {
+      voice: 'id-ID-ArdiNeural',
+      pitch: '+0Hz',
+      rate: '+0%',
+    };
+  }
+
   if (role === 'HRD') {
-    // Mood override: preset halus & valid per Prosody.d.ts (rate: "+N%"/"-N%", pitch: "+NHz"/"-NHz")
-    // angry: rate +14% (maks +16%), pitch +5Hz
-    // sarcastic: rate -4%, pitch -3Hz
-    // hype: rate +6%, pitch +2Hz
-    // neutral: rate +0%, pitch +0Hz
+    // Mode khusus salting buket tetap lembut & manis, sedangkan seluruh mode Bu HRD Galak
+    // (wawancara, komplain, reject, break) dipercepat ~1.25x (+25% rate) dengan pitch tajam ~+6Hz.
     if (mood) {
       switch (mood) {
-        case 'angry':
-          return { voice: 'id-ID-GadisNeural', pitch: '+5Hz', rate: '+14%' };
-        case 'sarcastic':
-          return { voice: 'id-ID-GadisNeural', pitch: '-3Hz', rate: '-4%' };
-        case 'hype':
-          return { voice: 'id-ID-GadisNeural', pitch: '+2Hz', rate: '+6%' };
         case 'shy':
-          return { voice: 'id-ID-GadisNeural', pitch: '+8Hz', rate: '+8%' };
+          return { voice: 'id-ID-GadisNeural', pitch: '+5Hz', rate: '+4%' };
+        case 'angry':
+          return { voice: 'id-ID-GadisNeural', pitch: '+7Hz', rate: '+26%' };
+        case 'sarcastic':
+          return { voice: 'id-ID-GadisNeural', pitch: '+5Hz', rate: '+24%' };
+        case 'hype':
+          return { voice: 'id-ID-GadisNeural', pitch: '+6Hz', rate: '+25%' };
         case 'neutral':
         default:
-          return { voice: 'id-ID-GadisNeural', pitch: '+0Hz', rate: '+0%' };
+          return { voice: 'id-ID-GadisNeural', pitch: '+6Hz', rate: '+25%' };
       }
     }
     if (HRD_VOICE_STYLE === 'BOS_KILLER') {
-      // Preset BOS_KILLER: tempo tegas (+18%..+22%), pitch rendah berat (-14Hz..-18Hz)
-      const killerRate = 18 + (h % 5); // +18% .. +22%
-      const killerPitch = -(14 + ((h >>> 3) % 5)); // -14Hz .. -18Hz
+      // Preset BOS_KILLER: tempo cepat tegas (+23%..+26%), pitch rendah berat (-10Hz..-14Hz)
+      const killerRate = 23 + (h % 4); // +23% .. +26%
+      const killerPitch = -(10 + ((h >>> 3) % 5)); // -10Hz .. -14Hz
       return {
         voice: 'id-ID-GadisNeural',
         pitch: formatSignedHz(killerPitch),
@@ -100,9 +106,9 @@ export function resolveVoiceProsody(
       };
     }
 
-    // Preset default NYABLAK_GALAK: tempo cepat & ngegas (+22%..+26%), pitch tajam/cempreng (+28Hz..+34Hz)
-    const galakRate = 22 + (h % 5); // +22% .. +26%
-    const galakPitch = 28 + ((h >>> 3) % 7); // +28Hz .. +34Hz
+    // Preset default NYABLAK_GALAK: tempo cepat ketus ~1.25x (+24%..+27%), pitch tajam (+6Hz..+9Hz)
+    const galakRate = 24 + (h % 4); // +24% .. +27%
+    const galakPitch = 6 + ((h >>> 3) % 4); // +6Hz .. +9Hz
     return {
       voice: 'id-ID-GadisNeural',
       pitch: formatSignedHz(galakPitch),
@@ -352,9 +358,10 @@ export async function synthesizeEdgeTtsBase64(
 ): Promise<string | null> {
   let preparedText: string;
   if (role === 'HRD') {
-    // Normalisasi dulu (singkatan, angka, tanda baca) lalu bentuk agresif
+    // Normalisasi dulu (singkatan, angka, tanda baca); pertahankan jeda lembut saat mode salting ('shy')
     const normalized = normalizeTextForTts(text);
-    preparedText = shapeHrdAggressiveText(normalized);
+    preparedText =
+      options.mood === 'shy' ? normalized : shapeHrdAggressiveText(normalized);
   } else {
     preparedText = text;
   }

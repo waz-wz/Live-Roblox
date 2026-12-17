@@ -16,6 +16,8 @@ import {
   handleSimComment,
   handleSimGift,
   handleSimOutcome,
+  handleSpillAibFinished,
+  handleSpillTriggerEject,
   handleTriggerChaos,
   handleTriggerHrdBreak,
   handleTriggerHrdRage,
@@ -40,6 +42,7 @@ import type {
   SimGiftPayload,
   SimLikePayload,
   SimOutcomePayload,
+  SpillAckPayload,
   TriggerChaosPayload,
   TurnAckPayload,
 } from '../types/game.js';
@@ -72,6 +75,12 @@ export function registerSocketHandlers(io: Server): void {
     },
     emitFollowNew: (payload) => {
       io.emit('follow:new', payload);
+    },
+    emitSpillQueued: (payload) => {
+      io.emit('spill:queued', payload);
+    },
+    emitSpillPlay: (payload) => {
+      io.emit('spill:play', payload);
     },
     emitBouquetQueued: (payload) => {
       io.emit('bouquet:queued', payload);
@@ -186,6 +195,20 @@ export function registerSocketHandlers(io: Server): void {
         handleBouquetAck(payload);
       }
     });
+
+    socket.on('spill:trigger_eject', (payload: SpillAckPayload) => {
+      if (payload?.spillId && canSocketDriveTurnLifecycle(socket.id)) {
+        handleSpillTriggerEject(payload.spillId);
+      }
+    });
+
+    const onSpillDoneAck = (payload: SpillAckPayload) => {
+      if (payload?.spillId && canSocketDriveTurnLifecycle(socket.id)) {
+        handleSpillAibFinished(payload.spillId);
+      }
+    };
+    socket.on('spill:completed', onSpillDoneAck);
+    socket.on('spill_aib:completed', onSpillDoneAck);
 
     socket.on('sim:hrd_rage', () => {
       handleTriggerHrdRage();

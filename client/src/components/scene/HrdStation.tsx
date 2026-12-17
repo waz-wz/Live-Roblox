@@ -3,7 +3,6 @@ import { useFrame } from '@react-three/fiber';
 import { RigidBody } from '@react-three/rapier';
 import * as THREE from 'three';
 import { BlockyCharacter, type CharacterAnimation } from '../BlockyCharacter';
-import { playSaltoFlip } from '../../audio/sfxEngine';
 import { ENABLE_CIGARETTE_PROP } from '../../config/hrdBreakConfig';
 import { boxGeo, cylGeo, planeGeo, stdMat } from '../../lib/sharedResources';
 import { createSignTexture, type FaceMood } from '../../lib/textures';
@@ -12,9 +11,6 @@ import { useActiveSpeaker } from './CameraRig';
 import type { StageFxType } from '../../types/game';
 import {
   BOUQUET_DESK_CORNER_POS,
-  BOUQUET_SALTO_POINT,
-  BOUQUET_WAYPOINTS_RUN,
-  BOUQUET_WAYPOINTS_RETURN,
   HRD_BACK_TO_DESK_PATH,
   HRD_BALCONY_CHILL_YAW,
   HRD_BALCONY_STAND_POS,
@@ -24,6 +20,7 @@ import {
   HRD_PANTRY_STOP_POS,
   HRD_PANTRY_TO_BALCONY_PATH,
   HRD_TO_PANTRY_PATH,
+  hrdWorldPos,
   type Vec3,
 } from '../../scene/layoutConstants';
 
@@ -131,6 +128,43 @@ const SMOKE_MAT = new THREE.MeshBasicMaterial({
   depthWrite: false,
 });
 
+const KISS_HEART_INDICES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+const HEART_GEO = (() => {
+  const s = new THREE.Shape();
+  s.moveTo(0, -0.075);
+  s.bezierCurveTo(-0.01, -0.075, -0.105, 0.0, -0.105, 0.062);
+  s.bezierCurveTo(-0.105, 0.11, -0.056, 0.134, -0.022, 0.108);
+  s.bezierCurveTo(-0.007, 0.096, 0, 0.08, 0, 0.07);
+  s.bezierCurveTo(0, 0.08, 0.007, 0.096, 0.022, 0.108);
+  s.bezierCurveTo(0.056, 0.134, 0.105, 0.11, 0.105, 0.062);
+  s.bezierCurveTo(0.105, 0.0, 0.01, -0.075, 0, -0.075);
+  const geo = new THREE.ExtrudeGeometry(s, {
+    depth: 0.032,
+    bevelEnabled: true,
+    bevelSegments: 2,
+    steps: 1,
+    bevelSize: 0.01,
+    bevelThickness: 0.01,
+  });
+  geo.center();
+  return geo;
+})();
+const HEART_MAT = new THREE.MeshStandardMaterial({
+  color: '#ff4d94',
+  emissive: '#ff2e82',
+  emissiveIntensity: 0.72,
+  roughness: 0.28,
+});
+const BOUQUET_WRAP_GEO = new THREE.ConeGeometry(0.16, 0.28, 12);
+const BOUQUET_PETAL_GEO = new THREE.SphereGeometry(0.07, 8, 6);
+const BOUQUET_BUD_GEO = new THREE.SphereGeometry(0.09, 10, 8);
+const BOUQUET_RIBBON_MAIN_GEO = new THREE.TorusGeometry(0.05, 0.02, 8, 16);
+const BOUQUET_RIBBON_LOOP_GEO = new THREE.TorusGeometry(0.045, 0.018, 8, 16);
+const BOUQUET_WRAP_MAT = new THREE.MeshStandardMaterial({ color: '#3b82f6', roughness: 0.6, flatShading: true });
+const BOUQUET_PETAL_MAT = new THREE.MeshStandardMaterial({ color: '#ec4899', roughness: 0.55, flatShading: true });
+const BOUQUET_BUD_MAT = new THREE.MeshStandardMaterial({ color: '#f472b6', roughness: 0.5, flatShading: true });
+const BOUQUET_RIBBON_MAT = stdMat('#f9a8d4', { roughness: 0.5 });
+
 interface PrecomputedPolyline {
   points: Vec3[];
   cum: number[];
@@ -233,20 +267,8 @@ export function HrdStation({
   const buttonBounceRef = useRef(0);
   const lastFxIdRef = useRef<string | null>(null);
   const gestureStartRef = useRef(0);
-
-  /* Bouquet salting animation refs (bypass idle/typing/seated while active) */
-  const bouquetWaypointRef = useRef(0);
-  const bouquetSaltoRef = useRef(0);
-  const bouquetLandingShakeRef = useRef(0);
-  const bouquetPhaseRef = useRef<'run' | 'salto' | 'return' | null>(null);
-  // Deterministic single-timeline refs: zero setState inside useFrame
-  const bouquetTimelineRef = useRef<{ active: boolean; startMs: number; seqGen: number } | null>(null);
-  const saltoSfxFiredRef = useRef(false);
-  const landingFxFiredRef = useRef(false);
-  const heartParticleRefs = useRef<THREE.Mesh[]>([]);
-  const heartParticleGroupRef = useRef<THREE.Group>(null);
-  // Salto pivot: inner group at body center (y=0.9) for clean mid-body rotation
-  const saltoPivotRef = useRef<THREE.Group>(null);
+  const kissHeartsGroupRef = useRef<THREE.Group>(null);
+  const kissHeartMeshRefs = useRef<(THREE.Mesh | null)[]>([]);
   const speaker = useActiveSpeaker();
   const hrdBreakVisual = useGameStore((s) => s.hrdBreakVisual);
   const activeChaosType = useGameStore(
@@ -330,13 +352,11 @@ export function HrdStation({
   const breakPhase = hrdBreakVisual?.phase ?? null;
 
   const hrdAnimation: CharacterAnimation = useMemo(() => {
-    // Bouquet takes over entirely: walk during run phase, then hold pose
-    if (bouquetVisual) {
-      if (bouquetVisual.phase === 'running') return 'walk';
-      if (bouquetVisual.phase === 'salto') return 'walk';
-      if (bouquetVisual.phase === 'desk') return 'hrd_idle';
-      if (bouquetVisual.phase === 'returning') return 'hrd_idle';
-      return 'hrd_idle';
+    // Sequence Buket Baru: Bu HRD tetap di kursi meja kerja (tanpa lari/salto)
+    if (bouquetVisual && bouquetVisual.phase !== 'idle') {
+      if (bouquetVisual.phase === 'shock') return 'hrd_bouquet_shock';
+      if (bouquetVisual.phase === 'thanks') return 'hrd_bouquet_thanks';
+      if (bouquetVisual.phase === 'kiss') return 'hrd_bouquet_kiss';
     }
     if (!breakPhase && activeChaosType === 'BLACKOUT_SLAM') {
       return 'hrd_double_slam';
@@ -347,7 +367,7 @@ export function HrdStation({
       case 'WALK_TO_PANTRY':
       case 'WALK_TO_BALCONY':
       case 'WALK_BACK_TO_DESK':
-        return 'walk';
+        return 'walk'; // BlockyCharacter handles leg/arm swing internally
       case 'TAKE_DRINK':
         return 'hrd_grab_drink';
       case 'CHILL_AT_BALCONY':
@@ -363,8 +383,12 @@ export function HrdStation({
     breakPhase === 'WALK_TO_BALCONY' ||
     breakPhase === 'CHILL_AT_BALCONY';
   const showCigarette = ENABLE_CIGARETTE_PROP && breakPhase === 'CHILL_AT_BALCONY';
+  const isBouquetSalting = Boolean(bouquetVisual && bouquetVisual.phase !== 'idle');
 
   const hrdFaceMood: FaceMood = useMemo(() => {
+    if (isBouquetSalting) {
+      return 'hrd_ordal';
+    }
     if (activeChaosType === 'DISCO_PULANG') {
       return 'hrd_ordal';
     }
@@ -381,7 +405,7 @@ export function HrdStation({
     if (hrdRageActive || hrdPatience <= 30) return 'hrd_angry';
     if (hrdPatience <= 60) return 'hrd_annoyed';
     return 'hrd_calm';
-  }, [activeChaosType, breakPhase, hrdPatience, ordalActive, hrdRageActive]);
+  }, [isBouquetSalting, activeChaosType, breakPhase, hrdPatience, ordalActive, hrdRageActive]);
 
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.08);
@@ -427,155 +451,30 @@ export function HrdStation({
         : 0.45;
     auraMat.emissiveIntensity = pulse;
 
-    // ---- BOUQUET SALTING ANIMATION — SINGLE DETERMINISTIC TIMELINE (zero setState) ----
-    const bouquetVisual = useGameStore.getState().bouquetVisual;
-    const isBouquetActive =
-      bouquetVisual &&
-      (bouquetVisual.phase === 'running' ||
-        bouquetVisual.phase === 'salto' ||
-        bouquetVisual.phase === 'desk' ||
-        bouquetVisual.phase === 'returning');
+    // ---- BOUQUET SALTING AT DESK (zero running/salto, stays seated at HRD_CHAR_POS) ----
+    const liveBouquet = useGameStore.getState().bouquetVisual;
+    const isBouquetActive = Boolean(liveBouquet && liveBouquet.phase !== 'idle');
     const mover = hrdMoverRef.current;
 
+    let tx = HRD_CHAR_POS[0];
+    let ty = HRD_CHAR_POS[1];
+    let tz = HRD_CHAR_POS[2];
+    let targetYaw = 0;
+
     if (mover) {
-      let tx = HRD_CHAR_POS[0];
-      let ty = HRD_CHAR_POS[1];
-      let tz = HRD_CHAR_POS[2];
-      let targetYaw = 0;
-      let bypassIdle = false;
-
-      if (isBouquetActive) {
-        // Bypass all idle/talking/seated animation — HRD fully controlled by timeline
-        bypassIdle = true;
-
-        // Initialize deterministic timeline on first frame of bouquet
-        if (!bouquetTimelineRef.current?.active) {
-          bouquetTimelineRef.current = { active: true, startMs: performance.now(), seqGen: Date.now() };
-          saltoSfxFiredRef.current = false;
-          landingFxFiredRef.current = false;
-          // Ensure rotation.order allows clean X-rotation for frontflip
-          mover.rotation.order = 'YXZ';
+      if (isBouquetActive && liveBouquet) {
+        if (liveBouquet.phase === 'shock') {
+          const shockElapsed = Math.max(0, (Date.now() - liveBouquet.phaseStartedAtMs) / 1000);
+          const recoil = shockElapsed < 0.45 ? Math.sin((shockElapsed / 0.45) * Math.PI) : 0;
+          tz = HRD_CHAR_POS[2] - 0.08 * recoil;
         }
-
-        const elapsed = (performance.now() - bouquetTimelineRef.current.startMs) / 1000; // seconds since run start
-
-        // Precomputed polyline for run path
-        const runPoly = buildPolyline(BOUQUET_WAYPOINTS_RUN);
-        const returnPoly = buildPolyline(BOUQUET_WAYPOINTS_RETURN);
-
-        // Total timeline durations (seconds): Lari 0.0-3.2s -> Salto 3.2-4.3s -> Pulang 4.3-5.4s
-        const RUN_DURATION = 3.2;
-        const SALTO_DURATION = 1.1;
-        const DESK_HOLD_START = RUN_DURATION + SALTO_DURATION; // 4.3s — pulang start
-        const RETURN_DURATION = 1.1;
-        const TOTAL_TIMELINE = DESK_HOLD_START + RETURN_DURATION; // 5.4s
-
-        if (elapsed < RUN_DURATION) {
-          // FASE 0.0-3.2s: LARI along run polyline (keliling, anti-nembus kursi/pintu)
-          const u = Math.max(0, Math.min(1, elapsed / RUN_DURATION));
-          const pos = samplePolyline(runPoly, u);
-          tx = pos.x;
-          ty = pos.y;
-          tz = pos.z;
-          targetYaw = pos.yaw;
-          // Run bob handled by BlockyCharacter 'walk' anim
-          mover.rotation.x = THREE.MathUtils.lerp(mover.rotation.x ?? 0, 0, dt * 8);
-          if (saltoPivotRef.current) saltoPivotRef.current.rotation.x = 0;
-        } else if (elapsed < DESK_HOLD_START) {
-          // FASE 3.2-4.3s: SALTO 360° at WP_SALTO (locked position, pivot mid-body)
-          const p = Math.max(0, Math.min(1, (elapsed - RUN_DURATION) / SALTO_DURATION));
-          const parabola = Math.sin(p * Math.PI) * 1.65;
-          tx = BOUQUET_SALTO_POINT[0];
-          ty = BOUQUET_SALTO_POINT[1] + parabola;
-          tz = BOUQUET_SALTO_POINT[2];
-          targetYaw = 0; // face camera (forward)
-          mover.rotation.x = 0;
-          // Rotate inner pivot (y=0.9) for clean mid-body spin — head never thrown to floor
-          if (saltoPivotRef.current) {
-            saltoPivotRef.current.rotation.x = p * Math.PI * 2;
-          }
-
-          // Fire salto SFX once
-          if (!saltoSfxFiredRef.current && elapsed >= RUN_DURATION) {
-            saltoSfxFiredRef.current = true;
-            const audioOn = useGameStore.getState().audioUnlocked;
-            void playSaltoFlip(audioOn);
-          }
-          // Fire landing FX once (shake + petals burst)
-          if (!landingFxFiredRef.current && elapsed >= DESK_HOLD_START - 0.05) {
-            landingFxFiredRef.current = true;
-            bouquetLandingShakeRef.current = 1.0; // camera shake intensity
-            // Petal burst is handled by LiveStage via phase='desk' transition
-          }
-        } else if (elapsed < TOTAL_TIMELINE) {
-          // FASE 4.3-5.4s: PULANG along return polyline (never pierce desk/chair)
-          const u = Math.max(0, Math.min(1, (elapsed - DESK_HOLD_START) / RETURN_DURATION));
-          // Return polyline starts at WP_SALTO implicitly? No — first point is [-2.10,-1.80].
-          // Blend from salto point into return path first 20% to keep motion continuous.
-          const pos = samplePolyline(returnPoly, u);
-          if (u < 0.2) {
-            const k = u / 0.2;
-            tx = THREE.MathUtils.lerp(BOUQUET_SALTO_POINT[0], pos.x, k);
-            ty = THREE.MathUtils.lerp(BOUQUET_SALTO_POINT[1], pos.y, k);
-            tz = THREE.MathUtils.lerp(BOUQUET_SALTO_POINT[2], pos.z, k);
-          } else {
-            tx = pos.x;
-            ty = pos.y;
-            tz = pos.z;
-          }
-          targetYaw = pos.yaw;
-          mover.rotation.x = 0;
-          if (saltoPivotRef.current) saltoPivotRef.current.rotation.x = 0;
-        } else {
-          // FASE >=5.4s: SELESAI — snap exactly to seated pose
-          tx = HRD_CHAR_POS[0];
-          ty = HRD_CHAR_POS[1];
-          tz = HRD_CHAR_POS[2];
-          targetYaw = 0;
-          mover.rotation.x = 0;
-          mover.rotation.y = 0;
-          if (saltoPivotRef.current) saltoPivotRef.current.rotation.x = 0;
-          // Timeline complete — sequencer will handle cleanup via phase transition
-        }
-
         mover.position.set(tx, ty, tz);
+        hrdWorldPos.set(tx, ty, tz);
         hrdYawRef.current +=
           shortestAngleDelta(hrdYawRef.current, targetYaw) * Math.min(1, dt * 11);
-        mover.rotation.y = hrdYawRef.current;
-
-        // Heart particles around head during run + salto (pooled, zero allocation)
-        if (heartParticleRefs.current.length > 0) {
-          const t = state.clock.elapsedTime;
-          for (let i = 0; i < heartParticleRefs.current.length; i += 1) {
-            const h = heartParticleRefs.current[i];
-            if (h) {
-              const p = ((t * 0.7 + i * 0.3) % 1 + 1) % 1;
-              const radius = 0.35 + p * 0.25;
-              const angle = t * 2.5 + i * 1.8;
-              h.position.set(
-                tx + Math.cos(angle) * radius,
-                ty + 1.7 + p * 0.6, // above head
-                tz + Math.sin(angle) * radius
-              );
-              h.scale.setScalar(0.4 + 0.3 * Math.sin(t * 4 + i));
-              h.rotation.z = t * 3 + i;
-            }
-          }
-        }
+        mover.rotation.set(0, hrdYawRef.current, 0);
       } else {
-        // Bouquet inactive — ensure clean reset
-        if (bouquetTimelineRef.current?.active) {
-          bouquetTimelineRef.current.active = false;
-          mover.rotation.x = 0;
-          mover.rotation.order = 'YXZ';
-        }
-        if (mover.rotation.x !== 0) {
-          mover.rotation.x = THREE.MathUtils.lerp(mover.rotation.x ?? 0, 0, dt * 8);
-        }
-      }
-
-      // HRD Break movement (only if not bouquet)
-      if (!isBouquetActive) {
+        // HRD Break movement (only if not bouquet)
         const bv = useGameStore.getState().hrdBreakVisual;
 
         if (bv) {
@@ -616,26 +515,16 @@ export function HrdStation({
         }
 
         mover.position.set(tx, ty, tz);
+        hrdWorldPos.set(tx, ty, tz);
         hrdYawRef.current +=
           shortestAngleDelta(hrdYawRef.current, targetYaw) * Math.min(1, dt * 11);
         mover.rotation.y = hrdYawRef.current;
 
-        // HRD head gesture on reject (shake X) / hired-ordal (nod Z) — ref mutation only, no setState
         const elapsedMs = performance.now() - gestureStartRef.current;
         const gp = Math.min(elapsedMs / (HRD_GESTURE_DURATION * 1000), 1);
-        const wave = Math.sin(gp * Math.PI * 6);
         if (gp > 0 && gp < 1) {
-          const shake =
-            fxType === 'rejected_trapdoor' ||
-            fxType === 'rejected_eject' ||
-            fxType === 'rejected_giant_fist' ||
-            fxType === 'rejected_cv_crush' ||
-            fxType === 'rejected_crane_hook' ||
-            fxType === 'rejected_tornado_spin' ||
-            fxType === 'rejected_ufo_abduct' ||
-            fxType === 'rejected_bowling_strike';
-          mover.rotation.z = shake ? 0 : wave * 0.14;
-          mover.rotation.x = shake ? wave * 0.22 : 0;
+          mover.rotation.z = 0;
+          mover.rotation.x = 0;
         } else if (gp >= 1) {
           mover.rotation.z = THREE.MathUtils.lerp(mover.rotation.z ?? 0, 0, dt * 10);
           mover.rotation.x = THREE.MathUtils.lerp(mover.rotation.x ?? 0, 0, dt * 10);
@@ -643,7 +532,45 @@ export function HrdStation({
       }
     }
 
-    // 4 Reusable Balcony White Smoke Cubes (only visible during CHILL_AT_BALCONY when enabled)
+    // 3D Pink Flying Kiss Hearts floating from Bu HRD toward camera/screen
+    if (kissHeartsGroupRef.current) {
+      const isKiss = liveBouquet?.phase === 'kiss';
+      kissHeartsGroupRef.current.visible = isKiss;
+      if (isKiss && liveBouquet) {
+        const kissElapsed = Math.max(0, (Date.now() - liveBouquet.phaseStartedAtMs) / 1000);
+        for (let i = 0; i < KISS_HEART_INDICES.length; i += 1) {
+          const heart = kissHeartMeshRefs.current[i];
+          if (!heart) continue;
+          const delay = 0.34 + i * 0.085;
+          const life = (kissElapsed - delay) / 1.05;
+          if (life <= 0 || life >= 1) {
+            heart.scale.setScalar(0.0001);
+            continue;
+          }
+          // Travel from Bu HRD's lips/hand [0.06, 1.48, -1.12] toward CLOSEUP_HRD camera [-0.82, 1.96, 1.56]
+          const spreadX = ((i % 3) - 1) * 0.16 + Math.sin(life * Math.PI * 2.2 + i) * 0.09;
+          const spreadY = (i % 2 === 0 ? 0.08 : -0.04) + life * 0.42;
+          const hx = 0.06 + (-0.52 - 0.06) * life + spreadX * life;
+          const hy = 1.48 + spreadY;
+          const hz = -1.12 + 2.05 * life;
+          const popScale =
+            life < 0.22
+              ? (life / 0.22) * 0.92
+              : life > 0.78
+                ? Math.max(0.001, ((1 - life) / 0.22) * 0.92)
+                : 0.92;
+          heart.position.set(hx, hy, hz);
+          heart.rotation.set(
+            Math.sin(life * 4 + i) * 0.18,
+            -0.38 + Math.sin(life * 3 + i) * 0.25,
+            Math.cos(life * 5 + i) * 0.22
+          );
+          heart.scale.setScalar(popScale);
+        }
+      }
+    }
+
+    // 4 Reusable Balcony White Smoke Cubes
     if (smokeGroupRef.current) {
       const bv = useGameStore.getState().hrdBreakVisual;
       const smokeActive =
@@ -693,8 +620,8 @@ export function HrdStation({
       {/* HRD Executive Desk (Fixed Physics): only the two solid blocks get colliders */}
       <RigidBody type="fixed" colliders="cuboid">
         <group position={HRD_DESK_POS}>
-          <mesh position={[0, 0.42, 0]} geometry={G.deskBody} material={M.deskBody} />
-          <mesh position={[0, 0.865, 0]} geometry={G.deskTop} material={M.deskTop} />
+          <mesh castShadow receiveShadow position={[0, 0.42, 0]} geometry={G.deskBody} material={M.deskBody} />
+          <mesh castShadow receiveShadow position={[0, 0.865, 0]} geometry={G.deskTop} material={M.deskTop} />
         </group>
       </RigidBody>
 
@@ -762,119 +689,45 @@ export function HrdStation({
 
       {/* HRD High-Back Executive Leather Chair */}
       <group position={[HRD_CHAR_POS[0], 0, HRD_CHAR_POS[2] - 0.16]}>
-        <mesh position={[0, 0.46, 0]} geometry={G.chairSeat} material={M.chairSeat} />
-        <mesh position={[-0.34, 0.6, 0.02]} geometry={G.chairArm} material={M.chairBack} />
-        <mesh position={[0.34, 0.6, 0.02]} geometry={G.chairArm} material={M.chairBack} />
-        <mesh position={[0, 1.02, -0.25]} geometry={G.chairBack} material={M.chairBack} />
+        <mesh castShadow receiveShadow position={[0, 0.46, 0]} geometry={G.chairSeat} material={M.chairSeat} />
+        <mesh castShadow position={[-0.34, 0.6, 0.02]} geometry={G.chairArm} material={M.chairBack} />
+        <mesh castShadow position={[0.34, 0.6, 0.02]} geometry={G.chairArm} material={M.chairBack} />
+        <mesh castShadow receiveShadow position={[0, 1.02, -0.25]} geometry={G.chairBack} material={M.chairBack} />
         <mesh position={[0, 1.56, -0.25]} geometry={G.chairGoldBar} material={M.chairTrim} />
-        <mesh position={[0, 1.69, -0.23]} geometry={G.chairHeadrest} material={M.chairSeat} />
+        <mesh castShadow position={[0, 1.69, -0.23]} geometry={G.chairHeadrest} material={M.chairSeat} />
       </group>
 
       {/* HRD Character wrapped in smooth waypoint mover (never unmounted) */}
       <group ref={hrdMoverRef} position={HRD_CHAR_POS}>
-        {/* Salto pivot: inner group at body center (y=0.9) for clean mid-body rotation */}
-        <group ref={saltoPivotRef} position={[0, 0.9, 0]}>
-          <BlockyCharacter
-            position={[0, -0.9, 0]}
-            rotation={[0, 0, 0]}
-            scale={1.06}
-            shirtColor="#1f2937"
-            hairColor="#09090b"
-            faceMood={hrdFaceMood}
-            animation={hrdAnimation}
-            actionTick={buttonPressTick + (activeChaosId && activeChaosType === 'BLACKOUT_SLAM' ? 1 : 0)}
-            isSpeaking={hrdSpeaking}
-            hasCoffeeCup={showCoffeeCup}
-            hasCigarette={showCigarette}
-            isHrd
-          />
-        </group>
+        <BlockyCharacter
+          position={[0, 0, 0]}
+          rotation={[0, 0, 0]}
+          scale={1.06}
+          shirtColor="#1f2937"
+          hairColor="#09090b"
+          faceMood={hrdFaceMood}
+          animation={hrdAnimation}
+          actionTick={buttonPressTick + (activeChaosId && activeChaosType === 'BLACKOUT_SLAM' ? 1 : 0)}
+          isSpeaking={hrdSpeaking}
+          hasCoffeeCup={showCoffeeCup}
+          hasCigarette={showCigarette}
+          hasBlush={isBouquetSalting}
+          isHrd
+        />
+      </group>
 
-        {/* Bouquet Salting: Blush meshes on HRD face (bright pink, emissive, in front of face surface +0.03 offset) */}
-        {bouquetVisual &&
-          (bouquetVisual.phase === 'running' ||
-            bouquetVisual.phase === 'salto' ||
-            bouquetVisual.phase === 'desk') && (
-          <group>
-            <mesh position={[-0.14, 1.62, 0.29]} scale={[1, 0.65, 0.3]}>
-              <sphereGeometry args={[0.06, 8, 6]} />
-              <meshStandardMaterial
-                color="#ff3b8d"
-                roughness={0.3}
-                emissive="#ff3b8d"
-                emissiveIntensity={0.8}
-                transparent
-                opacity={0.95}
-              />
-            </mesh>
-            <mesh position={[0.14, 1.62, 0.29]} scale={[1, 0.65, 0.3]}>
-              <sphereGeometry args={[0.06, 8, 6]} />
-              <meshStandardMaterial
-                color="#ff3b8d"
-                roughness={0.3}
-                emissive="#ff3b8d"
-                emissiveIntensity={0.8}
-                transparent
-                opacity={0.95}
-              />
-            </mesh>
-          </group>
-        )}
-
-        {/* Heart/petal particles around head during bouquet (pooled, 24 particles) */}
-        {bouquetVisual &&
-          (bouquetVisual.phase === 'running' ||
-            bouquetVisual.phase === 'salto') && (
-          <group
-            ref={(obj: THREE.Group | null) => {
-              if (!obj || heartParticleRefs.current.length > 0) return;
-              const heartGeo = new THREE.SphereGeometry(0.055, 8, 6);
-              const heartMat = new THREE.MeshStandardMaterial({
-                color: '#ff3b8d',
-                emissive: '#ff3b8d',
-                emissiveIntensity: 1.2,
-                roughness: 0.35,
-                transparent: true,
-                opacity: 0.95,
-              });
-              for (let i = 0; i < 24; i += 1) {
-                const m = new THREE.Mesh(heartGeo, heartMat);
-                obj.add(m);
-                heartParticleRefs.current[i] = m;
-              }
+      {/* 10 Pooled 3D Pink Hearts for Flying Kiss (zero runtime allocations) */}
+      <group ref={kissHeartsGroupRef} visible={false}>
+        {KISS_HEART_INDICES.map((idx) => (
+          <mesh
+            key={idx}
+            ref={(el) => {
+              kissHeartMeshRefs.current[idx] = el;
             }}
+            geometry={HEART_GEO}
+            material={HEART_MAT}
           />
-        )}
-
-        {/* Bouquet prop in HRD's hand during run + salto phase (larger, more forward) */}
-        {bouquetVisual &&
-          (bouquetVisual.phase === 'running' || bouquetVisual.phase === 'salto') && (
-          <group position={[0.42, 1.05, 0.22]} rotation={[0, 0, -0.3]} scale={[1.3, 1.3, 1.3]}>
-            <mesh position={[0, 0.02, 0]} rotation={[0, 0, Math.PI]}>
-              <coneGeometry args={[0.16, 0.28, 12]} />
-              <meshStandardMaterial color="#3b82f6" roughness={0.6} flatShading />
-            </mesh>
-            {Array.from({ length: 6 }, (_, i) => {
-              const angle = (i / 6) * Math.PI * 2;
-              const r = 0.09;
-              return (
-                <mesh
-                  key={i}
-                  geometry={new THREE.SphereGeometry(0.07, 8, 6)}
-                  position={[Math.cos(angle) * r, 0.18 + (i % 2) * 0.04, Math.sin(angle) * r]}
-                  rotation={[0.3 * Math.sin(angle), angle, 0.3 * Math.cos(angle)]}
-                  scale={[1, 0.6, 1]}
-                >
-                  <meshStandardMaterial color="#ec4899" roughness={0.55} flatShading />
-                </mesh>
-              );
-            })}
-            <mesh position={[0, 0.26, 0]}>
-              <sphereGeometry args={[0.09, 10, 8]} />
-              <meshStandardMaterial color="#f472b6" roughness={0.5} flatShading />
-            </mesh>
-          </group>
-        )}
+        ))}
       </group>
 
       {/* 4 Permanently-mounted White Blocky Smoke Cubes at Balkon SCBD */}
@@ -891,44 +744,28 @@ export function HrdStation({
         ))}
       </group>
 
-      {/* Bouquet on desk corner (visible for 30s after salto) */}
-      {bouquetVisual && bouquetVisual.phase === 'desk' && (
-        <group position={[0.95, 0.88, -0.4]}>
-          <mesh position={[0, 0.02, 0]} rotation={[0, 0, Math.PI]}>
-            <coneGeometry args={[0.16, 0.28, 12]} />
-            <meshStandardMaterial color="#3b82f6" roughness={0.6} flatShading />
-          </mesh>
+      {/* Pink Rose Bouquet on HRD Desk Corner while bouquet sequence is active */}
+      {isBouquetSalting && (
+        <group position={BOUQUET_DESK_CORNER_POS}>
+          <mesh position={[0, 0.02, 0]} rotation={[0, 0, Math.PI]} geometry={BOUQUET_WRAP_GEO} material={BOUQUET_WRAP_MAT} />
           {Array.from({ length: 6 }, (_, i) => {
             const angle = (i / 6) * Math.PI * 2;
             const r = 0.09;
             return (
               <mesh
                 key={i}
-                geometry={new THREE.SphereGeometry(0.07, 8, 6)}
+                geometry={BOUQUET_PETAL_GEO}
+                material={BOUQUET_PETAL_MAT}
                 position={[Math.cos(angle) * r, 0.18 + (i % 2) * 0.04, Math.sin(angle) * r]}
                 rotation={[0.3 * Math.sin(angle), angle, 0.3 * Math.cos(angle)]}
                 scale={[1, 0.6, 1]}
-              >
-                <meshStandardMaterial color="#ec4899" roughness={0.55} flatShading />
-              </mesh>
+              />
             );
           })}
-          <mesh position={[0, 0.26, 0]}>
-            <sphereGeometry args={[0.09, 10, 8]} />
-            <meshStandardMaterial color="#f472b6" roughness={0.5} flatShading />
-          </mesh>
-          <mesh position={[0, -0.08, 0.12]} rotation={[0.2, 0, 0.3]}>
-            <torusGeometry args={[0.05, 0.02, 8, 16]} />
-            <meshStandardMaterial color="#f9a8d4" roughness={0.5} />
-          </mesh>
-          <mesh position={[-0.06, -0.06, 0.13]} rotation={[0, 0, 0.6]}>
-            <torusGeometry args={[0.045, 0.018, 8, 16]} />
-            <meshStandardMaterial color="#f9a8d4" roughness={0.5} />
-          </mesh>
-          <mesh position={[0.06, -0.06, 0.13]} rotation={[0, 0, -0.6]}>
-            <torusGeometry args={[0.045, 0.018, 8, 16]} />
-            <meshStandardMaterial color="#f9a8d4" roughness={0.5} />
-          </mesh>
+          <mesh position={[0, 0.26, 0]} geometry={BOUQUET_BUD_GEO} material={BOUQUET_BUD_MAT} />
+          <mesh position={[0, -0.08, 0.12]} rotation={[0.2, 0, 0.3]} geometry={BOUQUET_RIBBON_MAIN_GEO} material={BOUQUET_RIBBON_MAT} />
+          <mesh position={[-0.06, -0.06, 0.13]} rotation={[0, 0, 0.6]} geometry={BOUQUET_RIBBON_LOOP_GEO} material={BOUQUET_RIBBON_MAT} />
+          <mesh position={[0.06, -0.06, 0.13]} rotation={[0, 0, -0.6]} geometry={BOUQUET_RIBBON_LOOP_GEO} material={BOUQUET_RIBBON_MAT} />
         </group>
       )}
     </group>

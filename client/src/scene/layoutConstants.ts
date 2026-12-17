@@ -13,8 +13,13 @@
 //  -Z (deep hall)
 // ---------------------------------------------------------------------------
 
+import * as THREE from 'three';
+
 export type Vec3 = [number, number, number];
 export { ENABLE_CIGARETTE_PROP } from '../config/hrdBreakConfig';
+
+// Live HRD world position (shared with OfficeEnvironment for kubikel wave reaction, zero setState)
+export const hrdWorldPos = new THREE.Vector3();
 
 // 1. INTERVIEW_STAGE (Closer & lower near eye-level 9:16 framing)
 // Keeps Bu HRD + Applicant large & sharp on mobile screens, Trapdoor front edge
@@ -92,31 +97,64 @@ export const HRD_DESK_POS: Vec3 = [0, 0, -0.75];
 export const HRD_CHAR_POS: Vec3 = [0, 0, -1.42];
 export const HRD_BUTTON_POS: Vec3 = [0.78, 0.9, -0.45];
 
-// Bouquet Salting Waypoints & Desk Placement (collision-free, LEFT-side salto, SIDESTEP chair):
-// WP0 Start Kursi HRD: [0.00, 0.00, -1.42]
-// WP1 Keluar samping kiri kursi (hindari sandaran): [-0.95, 0.00, -1.48]
-// WP2 Sudut kiri belakang: [-2.10, 0.00, -1.80]
-// WP3 Lari maju lorong kiri (z=+0.47): [-2.10, 0.00, 0.47]
-// WP4 Lari melintas depan meja ke kanan (aman dari pintu, x max +1.55): [1.55, 0.00, 0.47]
-// WP5 Putar balik cepat melintas depan meja ke kiri: [-2.10, 0.00, 0.47]
-// WP_SALTO (Titik salto ruang kosong sisi kiri meja): [-2.10, 0.00, -0.55]
-// Pulang: WP_SALTO -> [-2.10, 0.00, -1.80] -> [-0.95, 0.00, -1.48] -> [0.00, 0.00, -1.42]
-export const BOUQUET_DESK_CORNER_POS: Vec3 = [0.95, 0.88, -0.4]; // sudut meja kanan (desk corner)
-export const BOUQUET_SALTO_POINT: Vec3 = [-2.10, 0.0, -0.55]; // salto point: LEFT of desk, +1.65Y parabola + 360° frontflip
+// ============================================================================
+// GRAND TOUR BOUQUET — "Keliling Kantor" (Clockwise L-Shape, Anti-Clipping)
+// ============================================================================
+// Area references (audit dari layoutConstants):
+// - Baris 3 kubikel: z = -8.0
+// - BACK_HALL_AISLE_Z = -8.8 (lorong belakang baris 3)
+// - FEATURE_PANEL_POS[2] = -9.88, COMMISSIONER_FRAME_POS[2] = -9.72 (area Komisaris)
+// - GLASS_WALL_Z = -2.35 (pagar kaca belakang HRD)
+// - WALKWAY_X = ±2.0, WALKWAY_HALF_WIDTH = 0.6 → celah kaca x ∈ [-2.6,-1.4] ∪ [1.4,2.6]
+// - HALL_CORRIDOR_X = ±2.075 (lorong vertikal aman di luar celah kaca)
+// - Meja HRD kanan: x ≈ +1.34, Pintu masuk kiri: x ≈ +1.93 → celah 0.59m < 0.75m → LEWAT KACA KANAN
+//
+// BACK_Z = -9.15  (100% kosong: di antara lorong belakang -8.8 & area Komisaris -9.72)
+// RIGHT_FRONT_X = +2.075  (lorong kanan aman, Hindari meja HRD & kusen pintu)
+export const BACK_Z = -9.15;
+export const RIGHT_FRONT_X = 2.075;
+
+// Bouquet Grand Tour Waypoints (searah jarum jam, L-shape ketat):
+// WP0  Start Kursi HRD:                    [ 0.00,  0, -1.42]
+// WP1  Keluar kiri kursi (hindari sandaran):[-0.95,  0, -1.48]
+// WP2  Menuju celah kaca kiri (approach):  [-2.075, 0, -1.80]
+// WP3  Tembus pagar kaca kiri (z=GLASS_WALL_Z):[-2.075, 0, -2.35]
+// WP4  Masuk lorong belakang kiri → BACK_Z:[-2.075, 0, -9.15]
+// WP5  Melintas belakang kantor (kiri→kanan):[+2.075, 0, -9.15]
+// WP6  Turun ke pagar kaca kanan (z=GLASS_WALL_Z):[+2.075, 0, -2.35]
+// WP7  Keluar celah kaca kanan:            [+2.075, 0, -1.80]
+// WP8  Depan meja kanan (clear, z=-0.55):  [+2.075, 0, -0.55]
+// WP9  Melintas depan meja → WP_SALTO:     [-2.10,  0, -0.55]  (titik salto)
+//
+// Pulang (setelah salto):
+// WP10 WP_SALTO → mundur ke celah kaca kiri: [-2.075, 0, -1.80]
+// WP11 Masuk celah kaca kiri:               [-2.075, 0, -2.35]
+// WP12 Keluar celah kaca kiri:              [-2.075, 0, -1.80]
+// WP13 Masuk samping kiri kursi:            [-0.95,  0, -1.48]
+// WP14 Kembali duduk:                       [ 0.00,  0, -1.42]
+
+export const BOUQUET_DESK_CORNER_POS: Vec3 = [0.95, 0.88, -0.4];
+export const BOUQUET_SALTO_POINT: Vec3 = [-2.10, 0.0, -0.55];
 export const BOUQUET_WAYPOINTS_RUN: Vec3[] = [
-  [0.00, 0.00, -1.42],   // WP0 Start Kursi HRD
-  [-0.95, 0.00, -1.48],  // WP1 Keluar samping kiri kursi (hindari sandaran kursi hitam)
-  [-2.10, 0.00, -1.80],  // WP2 Sudut kiri belakang
-  [-2.10, 0.00, 0.47],   // WP3 Lari maju lorong kiri (z=+0.47)
-  [1.55, 0.00, 0.47],    // WP4 Lari melintas depan meja ke kanan (aman dari pintu x<=1.55)
-  [-2.10, 0.00, 0.47],   // WP5 Putar balik cepat melintas depan meja ke kiri
+  [0.00,   0.00, -1.42],   // WP0 Start Kursi HRD
+  [-0.95,  0.00, -1.48],   // WP1 Keluar samping kiri kursi
+  [-2.075, 0.00, -1.80],   // WP2 Approach celah kaca kiri
+  [-2.075, 0.00, -2.35],   // WP3 Tembus pagar kaca kiri (GLASS_WALL_Z)
+  [-2.075, 0.00, -9.15],   // WP4 Belakang kiri (BACK_Z)
+  [2.075,  0.00, -9.15],   // WP5 Melintas belakang ke kanan
+  [2.075,  0.00, -2.35],   // WP6 Turun ke pagar kaca kanan
+  [2.075,  0.00, -1.80],   // WP7 Keluar celah kaca kanan
+  [2.075,  0.00, -0.55],   // WP8 Depan meja kanan (clear front)
+  [-2.10,  0.00, -0.55],   // WP9 Melintas depan meja → WP_SALTO
 ];
 export const BOUQUET_WAYPOINTS_RETURN: Vec3[] = [
-  [-2.10, 0.00, -1.80],  // WP6 Mundur lorong kiri
-  [-0.95, 0.00, -1.48],  // WP7 Masuk samping kiri kursi
-  [0.00, 0.00, -1.42],   // WP8 Kembali duduk mulus ke Kursi HRD
+  [-2.075, 0.00, -1.80],   // WP10 Mundur ke approach kaca kiri
+  [-2.075, 0.00, -2.35],   // WP11 Masuk celah kaca kiri
+  [-2.075, 0.00, -1.80],   // WP12 Keluar celah kaca kiri
+  [-0.95,  0.00, -1.48],   // WP13 Masuk samping kiri kursi
+  [0.00,   0.00, -1.42],   // WP14 Kembali duduk mulus
 ];
-// Legacy alias for any code still referencing BOUQUET_WAYPOINTS
+// Legacy alias
 export const BOUQUET_WAYPOINTS: Vec3[] = BOUQUET_WAYPOINTS_RUN;
 
 // Glass partition behind Bu HRD with two open walkways into the hall

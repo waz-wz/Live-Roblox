@@ -33,6 +33,7 @@ export type SfxName =
   | 'slide_whistle'
   | 'whoosh'
   | 'bouquet_sparkle'
+  | 'flying_kiss'
   | 'salto_flip';
 
 let sharedAudioCtx: AudioContext | null = null;
@@ -68,6 +69,7 @@ const customBufferCache = new Map<SfxName, AudioBuffer | 'procedural'>([
   ['slide_whistle', 'procedural'],
   ['whoosh', 'procedural'],
   ['bouquet_sparkle', 'procedural'],
+  ['flying_kiss', 'procedural'],
   ['salto_flip', 'procedural'],
 ]);
 
@@ -975,6 +977,43 @@ function synthBouquetSparkle(ctx: AudioContext): void {
   });
 }
 
+/** playFlyingKiss(): soft "muah" kiss pop + dreamy romantic chime */
+function synthFlyingKiss(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  const bus = getMasterBus(ctx);
+
+  // 1. Soft lip-kiss pop ("muah") at t = +0.34s (synced with hand leaving lips)
+  const tPop = now + 0.34;
+  const popOsc = ctx.createOscillator();
+  const popGain = ctx.createGain();
+  popOsc.type = 'sine';
+  popOsc.frequency.setValueAtTime(340, tPop);
+  popOsc.frequency.exponentialRampToValueAtTime(780, tPop + 0.055);
+  popOsc.frequency.exponentialRampToValueAtTime(460, tPop + 0.11);
+  popGain.gain.setValueAtTime(0.001, tPop);
+  popGain.gain.linearRampToValueAtTime(0.16, tPop + 0.025);
+  popGain.gain.exponentialRampToValueAtTime(0.001, tPop + 0.13);
+  popOsc.connect(popGain).connect(bus);
+  popOsc.start(tPop);
+  popOsc.stop(tPop + 0.15);
+
+  // 2. Gentle warm bell sparkle chord (F5 - A5 - C6 - E6) floating outward
+  const chimeNotes = [698.46, 880.0, 1046.5, 1318.51];
+  chimeNotes.forEach((freq, idx) => {
+    const tNote = tPop + 0.08 + idx * 0.075;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, tNote);
+    g.gain.setValueAtTime(0.001, tNote);
+    g.gain.linearRampToValueAtTime(0.11, tNote + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.001, tNote + 0.42);
+    osc.connect(g).connect(bus);
+    osc.start(tNote);
+    osc.stop(tNote + 0.45);
+  });
+}
+
 /** playSaltoFlip(): whoosh + boing + chime (salto 360°) */
 function synthSaltoFlip(ctx: AudioContext): void {
   const now = ctx.currentTime;
@@ -1065,6 +1104,7 @@ function playProceduralSfx(ctx: AudioContext, name: SfxName): void {
     case 'slide_whistle': synthSlideWhistle(ctx); break;
     case 'whoosh': synthWhoosh(ctx); break;
     case 'bouquet_sparkle': synthBouquetSparkle(ctx); break;
+    case 'flying_kiss': synthFlyingKiss(ctx); break;
     case 'salto_flip': synthSaltoFlip(ctx); break;
   }
 }
@@ -1098,6 +1138,10 @@ export async function playSfx(name: SfxName, audioUnlocked: boolean): Promise<vo
 
 export function playBouquetSparkle(audioUnlocked: boolean): void {
   void playSfx('bouquet_sparkle', audioUnlocked);
+}
+
+export function playFlyingKiss(audioUnlocked: boolean): void {
+  void playSfx('flying_kiss', audioUnlocked);
 }
 
 export function playSaltoFlip(audioUnlocked: boolean): void {

@@ -429,13 +429,13 @@ export function TrapdoorAndChair({
         </group>
 
         <group ref={chairGroupRef}>
-          <mesh position={[0, 0.04, 0]} geometry={G.chairBase} material={M.chairBase} />
-          <mesh position={[0, 0.24, 0]} geometry={G.piston} material={M.piston} />
+          <mesh castShadow receiveShadow position={[0, 0.04, 0]} geometry={G.chairBase} material={M.chairBase} />
+          <mesh castShadow position={[0, 0.24, 0]} geometry={G.piston} material={M.piston} />
           <mesh position={[0, 0.16, 0]} geometry={G.pistonRing} material={M.pistonRing} />
           <mesh position={[0, 0.31, 0]} geometry={G.pistonRing} material={M.pistonRing} />
-          <mesh position={[0, 0.44, 0]} geometry={G.seat} material={M.seat} />
+          <mesh castShadow receiveShadow position={[0, 0.44, 0]} geometry={G.seat} material={M.seat} />
           {/* Low Backrest (behind applicant, facing HRD at -Z) */}
-          <mesh position={[0, 0.72, 0.26]} geometry={G.backrest} material={M.backrest} />
+          <mesh castShadow receiveShadow position={[0, 0.72, 0.26]} geometry={G.backrest} material={M.backrest} />
 
           {/* Active Seated Applicant */}
           {currentApplicant && !trapdoorOpen && !isWalkingIn && !hideSeatedApplicant && (

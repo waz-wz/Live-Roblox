@@ -424,8 +424,8 @@ export function createCommissionerTexture(
   ctx.fillStyle = commissioner ? '#fde68a' : '#94a3b8';
   ctx.font = '800 18px system-ui, -apple-system, sans-serif';
   const sub = commissioner
-    ? `SULTAN PHK MASSAL • ${commissioner.totalCoins} COINS`
-    : 'SAWER GIFT PHK MASSAL UNTUK KUDETA!';
+    ? commissioner.badgeLabel ?? `KOMISARIS UTAMA SCBD • ${commissioner.totalCoins} COINS`
+    : 'KIRIM BUKET / PHK MASSAL JADI KOMISARIS!';
   ctx.fillText(sub, 256, 306, 404);
 
   return finalizeTexture(canvas);

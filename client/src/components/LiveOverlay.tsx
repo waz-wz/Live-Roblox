@@ -274,14 +274,14 @@ function getChaosBannerMeta(
   switch (type) {
     case 'DISCO_PULANG':
       return {
-        text: `🕺 ${targetNum} LIKE! DISKO JAM PULANG — KESABARAN HRD +20%`,
+        text: '🕺 SOLIDARITAS TIM PENUH! DISKO JAM PULANG — KESABARAN HRD +20%',
         borderClass: 'border-fuchsia-400',
         bgClass: 'bg-gradient-to-r from-fuchsia-950/95 via-purple-950/95 to-cyan-950/95',
         textClass: 'text-fuchsia-200',
       };
     case 'BONUS_RAIN':
       return {
-        text: `💸 ${targetNum} LIKE! HUJAN BONUS — BUFF HRD AGAK BAIK AKTIF (1 PELAMAR)!`,
+        text: '💸 SOLIDARITAS TIM PENUH! HUJAN BONUS — BUFF HRD AGAK BAIK AKTIF (1 PELAMAR)!',
         borderClass: 'border-amber-300',
         bgClass: 'bg-gradient-to-r from-emerald-950/95 via-amber-950/95 to-emerald-950/95',
         textClass: 'text-yellow-200',
@@ -318,19 +318,19 @@ export function LiveOverlay() {
   const pendingSpillCount = useGameStore((s) => s.pendingSpillCount);
   const pendingSpillSender = useGameStore((s) => s.pendingSpillSender);
   const activeSpill = useGameStore((s) => s.activeSpill);
-  const bouquetVisual = useGameStore((s) => s.bouquetVisual);
-  const setBouquetPhase = useGameStore((s) => s.setBouquetPhase);
+  const bouquetQueuedToast = useGameStore((s) => s.bouquetQueuedToast);
+  const setBouquetQueuedToast = useGameStore((s) => s.setBouquetQueuedToast);
 
   const [activeStamp, setActiveStamp] = useState<StampConfig | null>(null);
   const [activeLanyard, setActiveLanyard] = useState<LanyardToastItem | null>(null);
   const [spillToastVisible, setSpillToastVisible] = useState(false);
+  const [bouquetToastSender, setBouquetToastSender] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const lastFxIdRef = useRef<string | null>(null);
   const stampTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lanyardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const spillToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bouquetToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const bouquetQueuedPhaseRef = useRef(false);
 
   useEffect(() => {
     if (!spillQueued || spillToastTimerRef.current) {
@@ -343,20 +343,21 @@ export function LiveOverlay() {
     }, 3500);
   }, [spillQueued]);
 
-  // Bouquet toast when queued - auto dismiss after 3s
+  // Bouquet toast when queued - auto dismiss after 3s without touching 3D bouquetVisual/camera
   useEffect(() => {
-    if (!bouquetVisual || bouquetQueuedPhaseRef.current) {
+    if (!bouquetQueuedToast) {
       return;
     }
-    if (bouquetVisual.phase === 'idle') {
-      bouquetQueuedPhaseRef.current = true;
-      setBouquetPhase('banner');
-      bouquetToastTimerRef.current = setTimeout(() => {
-        bouquetToastTimerRef.current = null;
-        bouquetQueuedPhaseRef.current = false;
-      }, 3000);
+    setBouquetToastSender(bouquetQueuedToast.sender);
+    if (bouquetToastTimerRef.current) {
+      clearTimeout(bouquetToastTimerRef.current);
     }
-  }, [bouquetVisual, setBouquetPhase]);
+    bouquetToastTimerRef.current = setTimeout(() => {
+      bouquetToastTimerRef.current = null;
+      setBouquetToastSender(null);
+      setBouquetQueuedToast(null);
+    }, 3000);
+  }, [bouquetQueuedToast, setBouquetQueuedToast]);
 
   const isBreakMode = Boolean(hrdBreak?.active || hrdBreakVisual);
 
@@ -387,6 +388,13 @@ export function LiveOverlay() {
     }
     lastFxIdRef.current = lastFxEvent.id;
 
+    // SPILL AIB tidak pernah di-render dari lastFxEvent: stempel hanya muncul
+    // saat activeSpill benar-benar aktif berjalan di stage (see effect below),
+    // tidak ikut muncul saat interview/outcome/HRD break lain sedang berjalan.
+    if (lastFxEvent.type === 'spill_aib') {
+      return;
+    }
+
     const cfg = getStampForFx(lastFxEvent.type);
     if (!cfg) return;
 
@@ -401,6 +409,27 @@ export function LiveOverlay() {
       setActiveStamp((curr) => (curr?.id === stampId ? null : curr));
     }, 2000);
   }, [lastFxEvent]);
+
+  // Stempel SPILL AIB! hanya muncul saat activeSpill benar-benar aktif berjalan
+  // di stage — tidak pernah dari lastFxEvent (interview/outcome/HRD break lain aman).
+  useEffect(() => {
+    if (!activeSpill) {
+      return;
+    }
+    const cfg = getStampForFx('spill_aib');
+    if (!cfg) return;
+
+    const stampId = `spill-${activeSpill.spillId}`;
+    if (stampTimerRef.current) {
+      clearTimeout(stampTimerRef.current);
+      stampTimerRef.current = null;
+    }
+    setActiveStamp({ ...cfg, id: stampId });
+    stampTimerRef.current = setTimeout(() => {
+      stampTimerRef.current = null;
+      setActiveStamp((curr) => (curr?.id === stampId ? null : curr));
+    }, 2000);
+  }, [activeSpill]);
 
   // Anti-Spam 2D SCBD Lanyard Card Queue (2.2s per card, ZERO TTS, Web Audio tap-card SFX only)
   useEffect(() => {
@@ -534,34 +563,34 @@ export function LiveOverlay() {
           </span>
         </div>
 
-        {/* Baris 3: Boss Bar Challenge 1.000 Like — LIKE CHALLENGE +18% */}
+        {/* Baris 3: Boss Bar Solidaritas Tim */}
         <div
           className={`flex w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 shadow-md backdrop-blur-md transition-colors ${
             chaosQueued
-              ? 'border-yellow-300/90 bg-fuchsia-950/92 shadow-[0_0_14px_rgba(250,204,21,0.45)]'
-              : 'border-pink-400/55 bg-slate-950/90'
+              ? 'border-amber-300/90 bg-teal-950/92 shadow-[0_0_14px_rgba(45,212,191,0.45)]'
+              : 'border-teal-400/55 bg-slate-950/90'
           }`}
         >
-          <span className="shrink-0 text-[13px] leading-none">❤️</span>
+          <span className="shrink-0 text-[13px] leading-none">🤝</span>
           <span
             className={`shrink-0 text-[11px] leading-none font-black tracking-wide uppercase ${
               chaosQueued
-                ? 'animate-pulse text-yellow-200'
-                : 'text-pink-200'
+                ? 'animate-pulse text-amber-200'
+                : 'text-teal-200'
             }`}
           >
-            {chaosQueued ? '⚡ LIKE CHALLENGE SIAP MELEDAK!' : 'LIKE CHALLENGE'}
+            {chaosQueued ? '⚡ SOLIDARITAS TIM PENUH!' : 'SOLIDARITAS TIM'}
           </span>
           <div
-            className={`h-3 min-w-0 flex-1 overflow-hidden rounded-full bg-zinc-900/95 ring-1 ring-pink-300/30 ${
+            className={`h-3 min-w-0 flex-1 overflow-hidden rounded-full bg-zinc-900/95 ring-1 ring-teal-300/30 ${
               isLikeNearFull ? 'animate-like-pulse' : ''
             }`}
           >
             <div
               className={`h-full rounded-full transition-all duration-200 shadow-[inset_0_1px_2px_rgba(255,255,255,0.6)] ${
                 chaosQueued
-                  ? 'bg-gradient-to-r from-amber-300 via-fuchsia-400 to-cyan-300'
-                  : 'bg-gradient-to-r from-rose-500 via-fuchsia-500 to-amber-300'
+                  ? 'bg-gradient-to-r from-cyan-300 via-teal-300 to-amber-300'
+                  : 'bg-gradient-to-r from-cyan-500 via-teal-400 to-emerald-400'
               }`}
               style={{ width: `${likePercent}%` }}
             />
@@ -581,10 +610,10 @@ export function LiveOverlay() {
         )}
 
         {/* Toast Buket Salting */}
-        {bouquetQueuedPhaseRef.current && bouquetVisual?.sender && (
+        {bouquetToastSender && (
           <div className="mt-2.5 flex w-full items-center justify-center rounded-lg border border-pink-300/80 bg-zinc-950/94 px-2.5 py-1 shadow-md backdrop-blur-md animate-pulse">
             <span className="text-center text-[11.5px] leading-tight font-extrabold tracking-tight text-pink-100">
-              💐 @{bouquetVisual.sender.replace(/^@+/, '')} KIRIM BUKET! BU HRD MULAI SALTING...
+              💐 @{bouquetToastSender.replace(/^@+/, '')} KIRIM BUKET! BU HRD MULAI SALTING...
             </span>
           </div>
         )}
@@ -789,7 +818,9 @@ export function LiveOverlay() {
             className={`w-full rounded-2xl border-2 px-3.5 py-2.5 shadow-[0_10px_28px_rgba(0,0,0,0.85)] backdrop-blur-md ${
               dialogueBanner.speaker === 'HRD'
                 ? 'border-rose-400 bg-rose-950/92 ring-1 ring-rose-300/35'
-                : 'border-sky-400 bg-slate-950/92 ring-1 ring-sky-300/35'
+                : dialogueBanner.speaker === 'SYSTEM'
+                  ? 'border-amber-400 bg-zinc-950/94 ring-1 ring-amber-300/35'
+                  : 'border-sky-400 bg-slate-950/92 ring-1 ring-sky-300/35'
             }`}
           >
             <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -820,12 +851,16 @@ export function LiveOverlay() {
                   className={`truncate rounded-md px-2.5 py-1 text-[11.5px] leading-none font-black tracking-wider uppercase shadow-sm ${
                     dialogueBanner.speaker === 'HRD'
                       ? 'bg-rose-500 text-white'
-                      : 'bg-sky-400 text-zinc-950'
+                      : dialogueBanner.speaker === 'SYSTEM'
+                        ? 'bg-amber-400 text-zinc-950'
+                        : 'bg-sky-400 text-zinc-950'
                   }`}
                 >
                   {dialogueBanner.speaker === 'HRD'
                     ? 'IBU HRD GALAK'
-                    : `PELAMAR @${dialogueBanner.username}`}
+                    : dialogueBanner.speaker === 'SYSTEM'
+                      ? '📢 PENGUMUMAN INTERKOM'
+                      : `PELAMAR @${dialogueBanner.username}`}
                 </span>
               </div>
               {dialogueBanner.jobTitle && (
@@ -838,7 +873,9 @@ export function LiveOverlay() {
               className={`text-outline-tiktok text-center text-[17px] leading-snug font-black tracking-wide ${
                 dialogueBanner.speaker === 'HRD'
                   ? 'text-yellow-200'
-                  : 'text-white'
+                  : dialogueBanner.speaker === 'SYSTEM'
+                    ? 'text-amber-100'
+                    : 'text-white'
               }`}
             >
               &ldquo;{dialogueBanner.text}&rdquo;

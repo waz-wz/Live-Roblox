@@ -33,6 +33,7 @@ import {
   CAM_INTERVIEW_STAGE_FOV,
   CAM_INTERVIEW_STAGE_POS,
   CAM_INTERVIEW_STAGE_TARGET,
+  CUBICLE_SLOTS,
 } from '../../scene/layoutConstants';
 import type { StageFxType, TurnOutcomeType } from '../../types/game';
 
@@ -48,6 +49,7 @@ export type CameraMode =
   | 'HRD_BREAK_WALK'
   | 'HRD_BALCONY'
   | 'BOUQUET'
+  | 'SPILL_CUBICLE'
   | 'ACTION_FOCUS';
 
 export type ActionFocusKind = 'REJECT' | 'WALK_HALL' | 'HALL_CHAOS';
@@ -113,6 +115,7 @@ function resolveActionFocusFromOutcome(outcome?: TurnOutcomeType | null): Action
 export function useActiveSpeaker(): 'APPLICANT' | 'HRD' | null {
   return useGameStore((s) => {
     if (!s.dialogueBanner) return null;
+    if (s.dialogueBanner.speaker === 'SYSTEM') return null; // interkom pengumuman: mulut HRD diam
     if (s.activeTurn?.phase === 'OUTCOME' || s.activeTurn?.phase === 'PREPARING') {
       return null;
     }
@@ -147,13 +150,14 @@ export function useDesiredCameraMode(): CameraMode {
       }
     }
 
-    // Bouquet Salting: wide-shot so full run path + salto stay in vertical frame
-    if (
-      s.bouquetVisual &&
-      s.bouquetVisual.phase !== 'idle' &&
-      s.bouquetVisual.phase !== 'returning'
-    ) {
-      return 'BOUQUET';
+    // Bouquet Salting: sorot close-up normal ke Bu HRD selama fase terkejut, makasih, & flying kiss (tanpa zoom-out)
+    if (s.bouquetVisual && s.bouquetVisual.phase !== 'idle') {
+      return 'CLOSEUP_HRD';
+    }
+
+    // Spill Aib Intercom: focus directly onto target cubicle employee (or hall if Karma Cepu)
+    if (s.spillCameraFocus !== null) {
+      return s.spillCameraFocus.cubicleIndex >= 0 ? 'SPILL_CUBICLE' : 'ACTION_FOCUS';
     }
 
     const phase = s.activeTurn?.phase;
@@ -162,6 +166,10 @@ export function useDesiredCameraMode(): CameraMode {
     // and keep ACTION_FOCUS throughout the OUTCOME animation so traps are never clipped.
     if (s.preOutcomeZoom || phase === 'OUTCOME') return 'ACTION_FOCUS';
     if (!s.dialogueBanner) return 'INTERVIEW_STAGE';
+
+    if (s.dialogueBanner.speaker === 'SYSTEM') {
+      return 'INTERVIEW_STAGE';
+    }
 
     if (s.dialogueBanner.speaker === 'APPLICANT') {
       if (!s.currentApplicant) return 'INTERVIEW_STAGE';
@@ -173,8 +181,21 @@ export function useDesiredCameraMode(): CameraMode {
   });
 }
 
+function computeCubicleFocusShot(cubicleIndex: number): CameraShotPreset {
+  const slot = CUBICLE_SLOTS[cubicleIndex];
+  if (!slot) {
+    return ACTION_SHOTS.HALL_CHAOS;
+  }
+  const [cx, , cz] = slot;
+  return {
+    pos: new THREE.Vector3(cx * 0.68, 3.05, cz + 3.55),
+    target: new THREE.Vector3(cx, 0.96, cz + 0.05),
+    fov: 42,
+  };
+}
+
 const BASE_SHOTS: Record<
-  Exclude<CameraMode, 'ACTION_FOCUS'>,
+  Exclude<CameraMode, 'ACTION_FOCUS' | 'SPILL_CUBICLE'>,
   CameraShotPreset
 > = {
   INTERVIEW_STAGE: {
@@ -236,12 +257,18 @@ export function CameraRig({ shakeSignal }: { shakeSignal: ShakeSignal | null }) 
   const activeOutcome = useGameStore((s) => s.activeTurn?.outcome);
   const preOutcomeZoom = useGameStore((s) => s.preOutcomeZoom);
   const activeBreakId = useGameStore((s) => s.hrdBreakVisual?.breakId ?? null);
+  const spillCameraFocus = useGameStore((s) => s.spillCameraFocus);
+  const isBouquetCameraActive = useGameStore((s) =>
+    Boolean(s.bouquetVisual && s.bouquetVisual.phase !== 'idle')
+  );
   const stageCleanupNonce = useGameStore((s) => s.stageCleanupNonce);
 
   const shakeRef = useRef(0);
   const lastSignalIdRef = useRef<string | null>(null);
   const lastFxIdRef = useRef<string | null>(lastFxEvent?.id ?? null);
   const lastUnlockedTurnIdRef = useRef<string | null>(null);
+  const prevBouquetActiveRef = useRef(false);
+  const prevSpillFocusRef = useRef(false);
   const actionHoldUntilRef = useRef(0);
   const actionKindRef = useRef<ActionFocusKind>('WALK_HALL');
   const clockRef = useRef(0);
@@ -285,6 +312,24 @@ export function CameraRig({ shakeSignal }: { shakeSignal: ShakeSignal | null }) 
     }
   }, [activeBreakId]);
 
+  // Saat sequence buket selesai, pastikan tidak ada hold wide/action yang menahan kamera
+  // agar CameraRig langsung kembali melacak activeSpeaker / INTERVIEW_STAGE secara normal.
+  useEffect(() => {
+    if (prevBouquetActiveRef.current && !isBouquetCameraActive) {
+      actionHoldUntilRef.current = 0;
+    }
+    prevBouquetActiveRef.current = isBouquetCameraActive;
+  }, [isBouquetCameraActive]);
+
+  // Saat fokus kamera kubikel spill_aib selesai, bersihkan hold kamera agar kembali normal.
+  useEffect(() => {
+    const hasFocus = spillCameraFocus !== null;
+    if (prevSpillFocusRef.current && !hasFocus) {
+      actionHoldUntilRef.current = 0;
+    }
+    prevSpillFocusRef.current = hasFocus;
+  }, [spillCameraFocus]);
+
   // Outcomes & manual FX test buttons -> enter dedicated ACTION_FOCUS sub-shot
   // (Non-blocking background FX such as Spill Aib during an active interview NEVER hijack the camera)
   useEffect(() => {
@@ -307,15 +352,30 @@ export function CameraRig({ shakeSignal }: { shakeSignal: ShakeSignal | null }) 
     const dt = Math.min(delta, 0.1);
 
     const holdActive = t < actionHoldUntilRef.current;
-    const mode: CameraMode = holdActive ? 'ACTION_FOCUS' : desiredMode;
+    const mode: CameraMode =
+      spillCameraFocus !== null
+        ? spillCameraFocus.cubicleIndex >= 0
+          ? 'SPILL_CUBICLE'
+          : 'ACTION_FOCUS'
+        : isBouquetCameraActive
+          ? 'CLOSEUP_HRD'
+          : holdActive
+            ? 'ACTION_FOCUS'
+            : desiredMode;
 
     let shot: CameraShotPreset;
     let lambda = 5.4;
 
-    if (mode === 'ACTION_FOCUS') {
-      const kind = holdActive
-        ? actionKindRef.current
-        : resolveActionFocusFromOutcome(preOutcomeZoom ?? activeOutcome);
+    if (mode === 'SPILL_CUBICLE') {
+      shot = computeCubicleFocusShot(spillCameraFocus?.cubicleIndex ?? 0);
+      lambda = 5.8;
+    } else if (mode === 'ACTION_FOCUS') {
+      const kind =
+        spillCameraFocus !== null && spillCameraFocus.cubicleIndex < 0
+          ? 'HALL_CHAOS'
+          : holdActive
+            ? actionKindRef.current
+            : resolveActionFocusFromOutcome(preOutcomeZoom ?? activeOutcome);
       shot = ACTION_SHOTS[kind];
       // Fast zoom-out damping (lambda 13) so coming out of CLOSEUP_HRD settles >98%
       // within ~300ms before the 3D reject trap / outcome animation begins.
